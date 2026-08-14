@@ -12,6 +12,7 @@ urlpatterns = [
     path('sample-csv/', views.sample_csv, name='sample_csv'),
     path('export/', views.export_report, name='export_report'),
     path('export-excel/', views.export_excel, name='export_excel'),
+    path('export-pdf/', views.export_pdf, name='export_pdf'),
     path('delete/', views.delete_data, name='delete_data'),
     path('chat/', views.chat_query, name='chat_query'),
 ]

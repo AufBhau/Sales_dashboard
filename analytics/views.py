@@ -540,13 +540,12 @@ def dashboard(request):
     return render(request, 'analytics/dashboard.html', context)
 
 
-def generate_plotly_charts(queryset):
-    """Build dashboard charts from SQL aggregations (no full-table pandas load)."""
+def build_plotly_figures(queryset):
+    """Build Plotly figures for the dashboard and PDF export."""
     if not queryset.exists():
         return {}
 
-    charts = {}
-    plot_kwargs = dict(full_html=False, include_plotlyjs=False)
+    figures = {}
     layout_base = dict(
         height=320,
         template='plotly_white',
@@ -578,7 +577,7 @@ def generate_plotly_charts(queryset):
         hovermode='x unified',
         **layout_base,
     )
-    charts['revenue_trend'] = fig.to_html(**plot_kwargs)
+    figures['revenue_trend'] = fig
 
     # Revenue by product (horizontal bars — denser)
     by_product = list(
@@ -603,7 +602,7 @@ def generate_plotly_charts(queryset):
         yaxis_title='',
         **layout_base,
     )
-    charts['product_revenue'] = fig.to_html(**plot_kwargs)
+    figures['product_revenue'] = fig
 
     fig = go.Figure()
     fig.add_trace(go.Pie(
@@ -619,7 +618,7 @@ def generate_plotly_charts(queryset):
         title='Product Mix',
         **layout_base,
     )
-    charts['product_pie'] = fig.to_html(**plot_kwargs)
+    figures['product_pie'] = fig
 
     # Conversion rate by region
     by_region_conv = list(
@@ -647,7 +646,7 @@ def generate_plotly_charts(queryset):
         yaxis_title='Conversion Rate (%)',
         **layout_base,
     )
-    charts['region_conversion'] = fig.to_html(**plot_kwargs)
+    figures['region_conversion'] = fig
 
     # Revenue by region
     by_region_rev = list(
@@ -669,7 +668,7 @@ def generate_plotly_charts(queryset):
         yaxis_title='',
         **layout_base,
     )
-    charts['region_pie'] = fig.to_html(**plot_kwargs)
+    figures['region_pie'] = fig
 
     # Leads vs conversions by product
     by_product_funnel = list(
@@ -699,9 +698,18 @@ def generate_plotly_charts(queryset):
         legend=dict(orientation='h', yanchor='bottom', y=1.02, x=0),
         **layout_base,
     )
-    charts['leads_conversions'] = fig.to_html(**plot_kwargs)
+    figures['leads_conversions'] = fig
 
-    return charts
+    return figures
+
+
+def generate_plotly_charts(queryset):
+    """Build dashboard chart HTML from SQL aggregations (no full-table pandas load)."""
+    plot_kwargs = dict(full_html=False, include_plotlyjs=False)
+    return {
+        key: fig.to_html(**plot_kwargs)
+        for key, fig in build_plotly_figures(queryset).items()
+    }
 
 
 @login_required
@@ -881,6 +889,57 @@ def export_excel(request):
     )
     wb.save(response)
 
+    return response
+
+
+@login_required
+def export_pdf(request):
+    """Download a multi-page PDF report with KPIs, insights, rankings, and charts."""
+    from django.utils import timezone
+
+    from .pdf_report import build_report_payload, build_sales_pdf, figure_to_png
+
+    sales_data, comparison_data, filter_form = build_sales_queryset(request.user, request.GET)
+    comparison_active = bool(comparison_data and comparison_data.exists())
+
+    filter_meta = {
+        'preset': (request.GET.get('preset') or '').strip(),
+        'product': request.GET.get('product', ''),
+        'region': request.GET.get('region', ''),
+        'compare': (request.GET.get('compare') or '').strip(),
+        'comparison_active': comparison_active,
+    }
+    if filter_form.is_valid():
+        cleaned = filter_form.cleaned_data
+        if cleaned.get('start_date'):
+            filter_meta['start_date'] = cleaned['start_date']
+        if cleaned.get('end_date'):
+            filter_meta['end_date'] = cleaned['end_date']
+        if cleaned.get('product'):
+            filter_meta['product'] = cleaned['product']
+        if cleaned.get('region'):
+            filter_meta['region'] = cleaned['region']
+
+    payload = build_report_payload(sales_data, comparison_data, filter_meta)
+
+    chart_images = {}
+    if sales_data.exists():
+        for key, fig in build_plotly_figures(sales_data).items():
+            png = figure_to_png(fig)
+            if png:
+                chart_images[key] = png
+
+    pdf_bytes = build_sales_pdf(
+        payload,
+        chart_images,
+        generated_at=timezone.now(),
+        username=request.user.username,
+    )
+
+    response = HttpResponse(pdf_bytes, content_type='application/pdf')
+    response['Content-Disposition'] = (
+        f'attachment; filename="sales_report_{datetime.now().strftime("%Y%m%d")}.pdf"'
+    )
     return response
 
 
