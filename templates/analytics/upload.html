@@ -358,32 +358,38 @@
         }
 
         .theme-toggle {
-            position: fixed;
-            top: 20px;
-            right: 20px;
-            background: rgba(255, 255, 255, 0.2);
-            backdrop-filter: blur(10px);
-            border: 2px solid rgba(255, 255, 255, 0.3);
+            background: rgba(255, 255, 255, 0.12);
+            border: 1px solid rgba(255, 255, 255, 0.25);
             border-radius: 50px;
-            padding: 10px 20px;
+            padding: 8px 14px;
             cursor: pointer;
-            display: flex;
+            display: inline-flex;
             align-items: center;
             gap: 8px;
             color: white;
             font-weight: 500;
-            transition: all 0.3s ease;
-            z-index: 1000;
+            font-size: 0.85rem;
         }
 
         .theme-toggle:hover {
-            transform: scale(1.05);
-            background: rgba(255, 255, 255, 0.3);
+            background: rgba(255, 255, 255, 0.22);
         }
 
         .dark-mode .theme-toggle {
             background: rgba(30, 41, 59, 0.5);
             border-color: rgba(100, 116, 139, 0.3);
+        }
+
+        .navbar {
+            background: #0f172a !important;
+        }
+        .navbar .nav-link,
+        .navbar .navbar-brand {
+            color: #fff !important;
+        }
+        .navbar .nav-link.active {
+            font-weight: 600;
+            text-decoration: underline;
         }
 
         .alert {
@@ -418,11 +424,7 @@
     </style>
 </head>
 <body>
-    <!-- Theme Toggle -->
-    <div class="theme-toggle" onclick="toggleTheme()">
-        <i class="fas fa-sun" id="theme-icon"></i>
-        <span id="theme-text">Light</span>
-    </div>
+    {% include 'analytics/includes/app_nav.html' with active_nav='upload' show_theme_toggle=True %}
 
     <div class="upload-container">
         <div class="upload-card">
@@ -474,6 +476,25 @@
 
             <form method="post" enctype="multipart/form-data" id="uploadForm">
                 {% csrf_token %}
+
+                {% if existing_count %}
+                <div class="mb-3">
+                    <div class="alert alert-info py-2 mb-2">
+                        You currently have <strong>{{ existing_count }}</strong> sales rows.
+                    </div>
+                    <label class="form-label">Import mode</label>
+                    <div class="form-check">
+                        <input class="form-check-input" type="radio" name="import_mode" id="modeAppend" value="append" checked>
+                        <label class="form-check-label" for="modeAppend">Append to existing data</label>
+                    </div>
+                    <div class="form-check">
+                        <input class="form-check-input" type="radio" name="import_mode" id="modeReplace" value="replace">
+                        <label class="form-check-label" for="modeReplace">Replace all my existing data</label>
+                    </div>
+                </div>
+                {% else %}
+                <input type="hidden" name="import_mode" value="append">
+                {% endif %}
                 
                 <div class="drop-zone" id="dropZone">
                     <i class="fas fa-cloud-upload-alt drop-zone-icon"></i>
@@ -501,7 +522,7 @@
 
                 <p class="sample-hint">
                     <i class="fas fa-lightbulb me-1"></i>
-                    Need help? Download our <a href="#" style="color: var(--primary-color); text-decoration: none;">sample CSV template</a>
+                    Need help? Download our <a href="{% url 'sample_csv' %}" style="color: var(--primary-color); text-decoration: none;">sample CSV template</a>
                 </p>
             </form>
 

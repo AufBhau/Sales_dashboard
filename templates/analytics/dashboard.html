@@ -49,7 +49,7 @@
             background: var(--bg-secondary);
             color: var(--text-primary);
             font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-            padding-top: 70px; /* FIXED: Add padding to prevent navbar overlap */
+            padding-top: 70px; 
         }
 
         .navbar {
@@ -57,7 +57,7 @@
             border-bottom: 1px solid var(--border-color);
             box-shadow: var(--shadow);
             padding: 1rem 0;
-            position: fixed; /* FIXED: Make navbar fixed */
+            position: fixed; 
             top: 0;
             left: 0;
             right: 0;
@@ -360,47 +360,16 @@
     </style>
 </head>
 <body>
-    <nav class="navbar navbar-expand-lg">
-        <div class="container-fluid px-4">
-            <a class="navbar-brand" href="/">
-                <i class="fas fa-chart-line"></i> SalesDash
-            </a>
-            <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbarNav">
-                <span class="navbar-toggler-icon"></span>
-            </button>
-            <div class="collapse navbar-collapse" id="navbarNav">
-                <ul class="navbar-nav ms-auto align-items-center">
-                    <li class="nav-item">
-                        <a class="nav-link active" href="{% url 'dashboard' %}">
-                            <i class="fas fa-tachometer-alt"></i> Dashboard
-                        </a>
-                    </li>
-                    <li class="nav-item">
-                        <a class="nav-link" href="{% url 'upload_csv' %}">
-                            <i class="fas fa-upload"></i> Upload
-                        </a>
-                    </li>
-                    <li class="nav-item">
-                        <a class="nav-link" href="{% url 'logout' %}">
-                            <i class="fas fa-sign-out-alt"></i> Logout
-                        </a>
-                    </li>
-                    <li class="nav-item ms-3">
-                        <div class="theme-toggle" onclick="toggleTheme()">
-                            <i class="fas fa-sun" id="theme-icon"></i>
-                            <span id="theme-text">Light</span>
-                        </div>
-                    </li>
-                </ul>
-            </div>
-        </div>
-    </nav>
+    {% include 'analytics/includes/app_nav.html' with active_nav='dashboard' show_theme_toggle=True %}
 
     <div class="container-fluid px-4 main-container">
         
         <div class="card">
             <div class="card-body">
                 <div class="d-flex flex-wrap gap-2">
+                    <a href="{% url 'ml_dashboard' %}" class="btn btn-primary">
+                        <i class="fas fa-brain"></i> ML Analytics
+                    </a>
                     <a href="{% url 'upload_csv' %}" class="btn btn-primary">
                         <i class="fas fa-upload"></i> Upload CSV
                     </a>
@@ -468,27 +437,27 @@
                     Quick Date Filters
                 </h5>
                 <div class="d-flex flex-wrap gap-2">
-                    <a href="?preset=today{% if comparison_mode %}&compare={{ comparison_mode }}{% endif %}" 
+                    <a href="?preset=today{% if comparison_mode %}&compare={{ comparison_mode }}{% endif %}{% if filter_product %}&product={{ filter_product|urlencode }}{% endif %}{% if filter_region %}&region={{ filter_region|urlencode }}{% endif %}" 
                        class="preset-btn {% if current_preset == 'today' %}active{% endif %}">
                         Today
                     </a>
-                    <a href="?preset=last_7_days{% if comparison_mode %}&compare={{ comparison_mode }}{% endif %}" 
+                    <a href="?preset=last_7_days{% if comparison_mode %}&compare={{ comparison_mode }}{% endif %}{% if filter_product %}&product={{ filter_product|urlencode }}{% endif %}{% if filter_region %}&region={{ filter_region|urlencode }}{% endif %}" 
                        class="preset-btn {% if current_preset == 'last_7_days' %}active{% endif %}">
                         Last 7 Days
                     </a>
-                    <a href="?preset=last_30_days{% if comparison_mode %}&compare={{ comparison_mode }}{% endif %}" 
+                    <a href="?preset=last_30_days{% if comparison_mode %}&compare={{ comparison_mode }}{% endif %}{% if filter_product %}&product={{ filter_product|urlencode }}{% endif %}{% if filter_region %}&region={{ filter_region|urlencode }}{% endif %}" 
                        class="preset-btn {% if current_preset == 'last_30_days' %}active{% endif %}">
                         Last 30 Days
                     </a>
-                    <a href="?preset=this_month{% if comparison_mode %}&compare={{ comparison_mode }}{% endif %}" 
+                    <a href="?preset=this_month{% if comparison_mode %}&compare={{ comparison_mode }}{% endif %}{% if filter_product %}&product={{ filter_product|urlencode }}{% endif %}{% if filter_region %}&region={{ filter_region|urlencode }}{% endif %}" 
                        class="preset-btn {% if current_preset == 'this_month' %}active{% endif %}">
                         This Month
                     </a>
-                    <a href="?preset=last_month{% if comparison_mode %}&compare={{ comparison_mode }}{% endif %}" 
+                    <a href="?preset=last_month{% if comparison_mode %}&compare={{ comparison_mode }}{% endif %}{% if filter_product %}&product={{ filter_product|urlencode }}{% endif %}{% if filter_region %}&region={{ filter_region|urlencode }}{% endif %}" 
                        class="preset-btn {% if current_preset == 'last_month' %}active{% endif %}">
                         Last Month
                     </a>
-                    <a href="?preset=this_year{% if comparison_mode %}&compare={{ comparison_mode }}{% endif %}" 
+                    <a href="?preset=this_year{% if comparison_mode %}&compare={{ comparison_mode }}{% endif %}{% if filter_product %}&product={{ filter_product|urlencode }}{% endif %}{% if filter_region %}&region={{ filter_region|urlencode }}{% endif %}" 
                        class="preset-btn {% if current_preset == 'this_year' %}active{% endif %}">
                         This Year
                     </a>
@@ -503,20 +472,27 @@
                     Custom Filters
                 </h5>
                 <form method="get">
+                    {% if current_preset %}
+                    <input type="hidden" name="preset" value="{{ current_preset }}">
+                    {% endif %}
                     <div class="row g-3">
                         <div class="col-md-3">
+                            <label class="form-label small text-muted">Start date</label>
                             {{ filter_form.start_date }}
                         </div>
                         <div class="col-md-3">
+                            <label class="form-label small text-muted">End date</label>
                             {{ filter_form.end_date }}
                         </div>
                         <div class="col-md-2">
+                            <label class="form-label small text-muted">Product</label>
                             {{ filter_form.product }}
                         </div>
                         <div class="col-md-2">
+                            <label class="form-label small text-muted">Region</label>
                             {{ filter_form.region }}
                         </div>
-                        <div class="col-md-2">
+                        <div class="col-md-2 d-flex align-items-end">
                             <button type="submit" class="btn btn-primary w-100">
                                 <i class="fas fa-search"></i> Apply
                             </button>
@@ -772,6 +748,84 @@
                 updatePlotlyTheme(savedTheme);
             }, 500);
         });
+    </script>
+
+    <!-- AI Chat Widget -->
+    <style>
+    .chat-bubble{position:fixed;bottom:24px;right:24px;width:48px;height:48px;border-radius:50%;background:#6366f1;border:none;cursor:pointer;display:flex;align-items:center;justify-content:center;z-index:1000;}
+    .chat-bubble svg{width:22px;height:22px;fill:white;}
+    .chat-box{position:fixed;bottom:84px;right:24px;width:320px;background:white;border:1px solid #e5e7eb;border-radius:12px;display:none;flex-direction:column;z-index:999;overflow:hidden;box-shadow:0 4px 16px rgba(0,0,0,0.1);}
+    .chat-header{padding:12px 16px;background:#6366f1;color:white;font-size:14px;font-weight:500;}
+    .chat-messages{height:260px;overflow-y:auto;padding:12px;display:flex;flex-direction:column;gap:8px;}
+    .msg{max-width:85%;padding:8px 12px;border-radius:8px;font-size:13px;line-height:1.5;}
+    .msg.bot{background:#f3f4f6;align-self:flex-start;color:#1a1a1a;}    .msg.user{background:#6366f1;color:white;align-self:flex-end;}
+    .chips{display:flex;flex-wrap:wrap;gap:5px;padding:8px 12px 0;}
+    .chip{font-size:11px;padding:4px 10px;background:#f9fafb;border:1px solid #e5e7eb;border-radius:20px;cursor:pointer;color:#6b7280;}
+    .chat-input-row{display:flex;gap:6px;padding:10px 12px;border-top:1px solid #e5e7eb;}
+    .chat-input-row input{flex:1;font-size:13px;padding:6px 10px;border:1px solid #d1d5db;border-radius:8px;}
+    .chat-input-row button{padding:6px 14px;background:#6366f1;color:white;border:none;border-radius:8px;font-size:13px;cursor:pointer;}
+    </style>
+
+    <button class="chat-bubble" onclick="document.getElementById('chatBox').style.display='flex'" title="Ask your data">
+    <svg viewBox="0 0 24 24"><path d="M20 2H4c-1.1 0-2 .9-2 2v18l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2z"/></svg>
+    </button>
+
+    <div class="chat-box" id="chatBox">
+    <div class="chat-header" style="display:flex;justify-content:space-between;align-items:center;">
+        <span>Sales AI Assistant</span>
+        <span style="cursor:pointer;opacity:0.8;" onclick="document.getElementById('chatBox').style.display='none'">✕</span>
+    </div>
+    <div class="chips">
+        <div class="chip" onclick="setQ('What is my total revenue?')">Total revenue?</div>
+        <div class="chip" onclick="setQ('Which product performs best?')">Top product?</div>
+        <div class="chip" onclick="setQ('What is my conversion rate?')">Conversion rate?</div>
+    </div>
+    <div class="chat-messages" id="chatMessages">
+        <div class="msg bot">Hi! Ask me anything about your sales data.</div>
+    </div>
+    <div class="chat-input-row">
+        <input type="text" id="chatInput" placeholder="Ask a question..." onkeydown="if(event.key==='Enter')sendChat()" />
+        <button onclick="sendChat()">Send</button>
+    </div>
+    </div>
+
+    <script>
+    function escapeHtml(str){
+        return String(str)
+            .replace(/&/g,'&amp;')
+            .replace(/</g,'&lt;')
+            .replace(/>/g,'&gt;')
+            .replace(/"/g,'&quot;')
+            .replace(/'/g,'&#39;');
+    }
+    function appendMsg(msgs, text, cls){
+        var el=document.createElement('div');
+        el.className='msg '+cls;
+        el.textContent=text;
+        msgs.appendChild(el);
+        return el;
+    }
+    function setQ(q){document.getElementById('chatInput').value=q;}
+    function sendChat(){
+    var input=document.getElementById('chatInput');
+    var q=input.value.trim();
+    if(!q)return;
+    var msgs=document.getElementById('chatMessages');
+    appendMsg(msgs, q, 'user');
+    var typing=appendMsg(msgs, 'Thinking...', 'bot');
+    typing.id='typing';
+    input.value='';
+    msgs.scrollTop=msgs.scrollHeight;
+    fetch('/chat/',{method:'POST',headers:{'Content-Type':'application/json','X-CSRFToken':getCookie('csrftoken_v2')},body:JSON.stringify({question:q})})
+        .then(r=>r.json())
+        .then(data=>{
+        typing.remove();
+        appendMsg(msgs, data.answer || data.error || 'No response', 'bot');
+        msgs.scrollTop=msgs.scrollHeight;
+        })
+        .catch(()=>{typing.textContent='Error. Try again.';});
+    }
+    function getCookie(name){var v=document.cookie.match('(^|;) ?'+name+'=([^;]*)(;|$)');return v?v[2]:null;}
     </script>
 </body>
 </html>

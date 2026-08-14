@@ -1,0 +1,51 @@
+<nav class="navbar navbar-expand-lg">
+    <div class="container-fluid px-4">
+        <a class="navbar-brand" href="{% url 'dashboard' %}">
+            <i class="fas fa-chart-line"></i> SalesDash
+        </a>
+        <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#appNav">
+            <span class="navbar-toggler-icon"></span>
+        </button>
+        <div class="collapse navbar-collapse" id="appNav">
+            <ul class="navbar-nav ms-auto align-items-center gap-1">
+                <li class="nav-item">
+                    <a class="nav-link {% if active_nav == 'dashboard' %}active{% endif %}" href="{% url 'dashboard' %}">
+                        <i class="fas fa-tachometer-alt"></i> Dashboard
+                    </a>
+                </li>
+                <li class="nav-item">
+                    <a class="nav-link {% if active_nav == 'ml' %}active{% endif %}" href="{% url 'ml_dashboard' %}">
+                        <i class="fas fa-brain"></i> ML Analytics
+                    </a>
+                </li>
+                <li class="nav-item">
+                    <a class="nav-link {% if active_nav == 'upload' %}active{% endif %}" href="{% url 'upload_csv' %}">
+                        <i class="fas fa-upload"></i> Upload
+                    </a>
+                </li>
+                <li class="nav-item">
+                    <a class="nav-link {% if active_nav == 'delete' %}active{% endif %}" href="{% url 'delete_data' %}">
+                        <i class="fas fa-trash"></i> Delete
+                    </a>
+                </li>
+                <li class="nav-item">
+                    <form method="post" action="{% url 'logout' %}" class="d-inline">
+                        {% csrf_token %}
+                        <button type="submit" class="nav-link btn btn-link border-0"
+                                style="background:none;color:inherit;text-decoration:none;">
+                            <i class="fas fa-sign-out-alt"></i> Logout
+                        </button>
+                    </form>
+                </li>
+                {% if show_theme_toggle %}
+                <li class="nav-item ms-2">
+                    <div class="theme-toggle" onclick="toggleTheme()" role="button">
+                        <i class="fas fa-sun" id="theme-icon"></i>
+                        <span id="theme-text">Light</span>
+                    </div>
+                </li>
+                {% endif %}
+            </ul>
+        </div>
+    </div>
+</nav>

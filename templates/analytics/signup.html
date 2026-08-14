@@ -326,13 +326,6 @@
             {% endfor %}
         {% endif %}
 
-        <div class="social-signup">
-            <button class="btn-social"><i class="fab fa-google"></i>Google</button>
-            <button class="btn-social"><i class="fab fa-github"></i>GitHub</button>
-        </div>
-
-        <div class="divider"><span>or sign up with email</span></div>
-
         <form method="post" id="signupForm">
             {% csrf_token %}
             <div class="mb-3">
@@ -367,13 +360,6 @@
                     <i class="fas fa-lock"></i>
                     <input type="password" name="password2" id="password2" class="form-control" required>
                 </div>
-            </div>
-
-            <div class="form-check terms-check">
-                <input class="form-check-input" type="checkbox" required>
-                <label class="form-check-label">
-                    I agree to the <a href="#">Terms of Service</a> and <a href="#">Privacy Policy</a>
-                </label>
             </div>
 
             <button type="submit" class="btn-signup">

@@ -358,14 +358,23 @@
                         </a>
                     </li>
                     <li class="nav-item">
-                        <a class="nav-link" href="{% url 'logout' %}">
-                            <i class="fas fa-sign-out-alt"></i> Logout
-                        </a>
+                        <form method="post" action="{% url 'logout' %}" class="d-inline">
+                            {% csrf_token %}
+                            <button type="submit" class="nav-link btn btn-link border-0 p-0"
+                                    style="background:none;color:inherit;text-decoration:none;">
+                                <i class="fas fa-sign-out-alt"></i> Logout
+                            </button>
+                        </form>
                     </li>
                     {% else %}
                     <li class="nav-item">
                         <a class="nav-link" href="{% url 'login' %}">
                             <i class="fas fa-sign-in-alt"></i> Login
+                        </a>
+                    </li>
+                    <li class="nav-item">
+                        <a class="nav-link" href="{% url 'signup' %}">
+                            <i class="fas fa-user-plus"></i> Sign up
                         </a>
                     </li>
                     {% endif %}
@@ -399,11 +408,11 @@
                             <i class="fas fa-tachometer-alt"></i> Go to Dashboard
                         </a>
                         {% else %}
-                        <a href="{% url 'login' %}" class="btn btn-primary-custom">
+                        <a href="{% url 'signup' %}" class="btn btn-primary-custom">
                             <i class="fas fa-rocket"></i> Get Started Free
                         </a>
-                        <a href="#features" class="btn btn-outline-custom">
-                            <i class="fas fa-info-circle"></i> Learn More
+                        <a href="{% url 'login' %}" class="btn btn-outline-custom">
+                            <i class="fas fa-sign-in-alt"></i> Log in
                         </a>
                         {% endif %}
                     </div>
@@ -418,32 +427,32 @@
         </div>
     </section>
 
-    <!-- Stats Section -->
+    <!-- Highlights -->
     <section class="stats-section">
         <div class="container">
             <div class="row">
                 <div class="col-md-3 col-sm-6">
                     <div class="stat-card">
-                        <div class="stat-number">10+</div>
-                        <div class="stat-label">Powerful Features</div>
-                    </div>
-                </div>
-                <div class="col-md-3 col-sm-6">
-                    <div class="stat-card">
-                        <div class="stat-number">1000+</div>
-                        <div class="stat-label">Data Points Analyzed</div>
+                        <div class="stat-number">CSV</div>
+                        <div class="stat-label">Upload & replace</div>
                     </div>
                 </div>
                 <div class="col-md-3 col-sm-6">
                     <div class="stat-card">
                         <div class="stat-number">6</div>
-                        <div class="stat-label">Interactive Charts</div>
+                        <div class="stat-label">Interactive charts</div>
                     </div>
                 </div>
                 <div class="col-md-3 col-sm-6">
                     <div class="stat-card">
-                        <div class="stat-number">∞</div>
-                        <div class="stat-label">Insights Generated</div>
+                        <div class="stat-number">ML</div>
+                        <div class="stat-label">Forecasts & anomalies</div>
+                    </div>
+                </div>
+                <div class="col-md-3 col-sm-6">
+                    <div class="stat-card">
+                        <div class="stat-number">AI</div>
+                        <div class="stat-label">Optional chat insights</div>
                     </div>
                 </div>
             </div>
@@ -547,8 +556,8 @@
                 <i class="fas fa-tachometer-alt"></i> Open Dashboard
             </a>
             {% else %}
-            <a href="{% url 'login' %}" class="btn btn-white">
-                <i class="fas fa-rocket"></i> Get Started Now
+            <a href="{% url 'signup' %}" class="btn btn-white">
+                <i class="fas fa-rocket"></i> Create free account
             </a>
             {% endif %}
         </div>
@@ -572,6 +581,7 @@
                     <ul class="list-unstyled">
                         <li><a href="#features" class="footer-link">Features</a></li>
                         <li><a href="{% url 'login' %}" class="footer-link">Login</a></li>
+                        <li><a href="{% url 'signup' %}" class="footer-link">Sign up</a></li>
                         {% if user.is_authenticated %}
                         <li><a href="{% url 'dashboard' %}" class="footer-link">Dashboard</a></li>
                         {% endif %}
@@ -580,7 +590,7 @@
                 <div class="col-md-3">
                     <h6 class="mb-3">Technologies</h6>
                     <ul class="list-unstyled text-secondary">
-                        <li>Django 4.2</li>
+                        <li>Django 5.2</li>
                         <li>Pandas & Plotly</li>
                         <li>Bootstrap 5</li>
                         <li>PostgreSQL Ready</li>
