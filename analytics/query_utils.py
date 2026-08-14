@@ -65,12 +65,23 @@ def build_sales_queryset(user, params):
     form_ok = form.is_valid()
     cleaned = form.cleaned_data if form_ok else {}
 
-    if form_ok and cleaned.get('start_date'):
+    custom_start = form_ok and cleaned.get('start_date')
+    custom_end = form_ok and cleaned.get('end_date')
+
+    if custom_start:
         start = cleaned['start_date']
-        prev_start = prev_end = None
-    if form_ok and cleaned.get('end_date'):
+    if custom_end:
         end = cleaned['end_date']
-        prev_start = prev_end = None
+
+    # Custom ranges get an equal-length previous window for period compare
+    if custom_start and custom_end and start is not None and end is not None:
+        period_len = (end - start).days + 1
+        prev_end = start - timedelta(days=1)
+        prev_start = prev_end - timedelta(days=period_len - 1)
+    elif custom_start or custom_end:
+        # Incomplete custom range — only compare when we still have a preset window
+        if custom_start and not custom_end:
+            prev_start = prev_end = None
 
     def apply_filters(qs, d_start, d_end):
         if d_start is not None:
@@ -85,9 +96,19 @@ def build_sales_queryset(user, params):
 
     current_qs = apply_filters(base, start, end)
 
+    # Default to previous-period compare whenever a comparable window exists,
+    # unless the user explicitly disables it with compare=off
     comparison_qs = None
-    if comparison_mode == 'previous' and prev_start is not None and start is not None:
-        comparison_qs = apply_filters(base, prev_start, None).filter(date__lt=start)
+    compare_enabled = comparison_mode not in ('', 'off', 'none', '0')
+    if comparison_mode == '':
+        # Auto-on when we have a date window to compare against
+        compare_enabled = prev_start is not None and start is not None
+
+    if compare_enabled and prev_start is not None and start is not None:
+        if prev_end is not None:
+            comparison_qs = apply_filters(base, prev_start, prev_end)
+        else:
+            comparison_qs = apply_filters(base, prev_start, None).filter(date__lt=start)
 
     return current_qs, comparison_qs, form
 

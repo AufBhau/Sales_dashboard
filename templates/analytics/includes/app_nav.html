@@ -7,44 +7,75 @@
             <span class="navbar-toggler-icon"></span>
         </button>
         <div class="collapse navbar-collapse" id="appNav">
-            <ul class="navbar-nav ms-auto align-items-center gap-1">
+            <ul class="navbar-nav me-auto ms-lg-4 align-items-lg-center gap-1">
                 <li class="nav-item">
                     <a class="nav-link {% if active_nav == 'dashboard' %}active{% endif %}" href="{% url 'dashboard' %}">
-                        <i class="fas fa-tachometer-alt"></i> Dashboard
+                        Overview
                     </a>
                 </li>
                 <li class="nav-item">
                     <a class="nav-link {% if active_nav == 'ml' %}active{% endif %}" href="{% url 'ml_dashboard' %}">
-                        <i class="fas fa-brain"></i> ML Analytics
+                        Forecast
                     </a>
                 </li>
-                <li class="nav-item">
-                    <a class="nav-link {% if active_nav == 'upload' %}active{% endif %}" href="{% url 'upload_csv' %}">
-                        <i class="fas fa-upload"></i> Upload
+                <li class="nav-item dropdown">
+                    <a class="nav-link dropdown-toggle {% if active_nav == 'upload' or active_nav == 'delete' %}active{% endif %}"
+                       href="#" id="dataMenu" role="button" data-bs-toggle="dropdown" aria-expanded="false">
+                        Data
                     </a>
+                    <ul class="dropdown-menu dropdown-menu-end" aria-labelledby="dataMenu">
+                        <li>
+                            <a class="dropdown-item" href="{% url 'upload_csv' %}">
+                                <i class="fas fa-upload me-2"></i>Upload CSV
+                            </a>
+                        </li>
+                        <li>
+                            <a class="dropdown-item" href="{% url 'export_report' %}">
+                                <i class="fas fa-file-csv me-2"></i>Export CSV
+                            </a>
+                        </li>
+                        <li>
+                            <a class="dropdown-item" href="{% url 'export_excel' %}">
+                                <i class="fas fa-file-excel me-2"></i>Export Excel
+                            </a>
+                        </li>
+                        <li><hr class="dropdown-divider"></li>
+                        <li>
+                            <a class="dropdown-item text-danger" href="{% url 'delete_data' %}">
+                                <i class="fas fa-trash me-2"></i>Delete data
+                            </a>
+                        </li>
+                    </ul>
                 </li>
-                <li class="nav-item">
-                    <a class="nav-link {% if active_nav == 'delete' %}active{% endif %}" href="{% url 'delete_data' %}">
-                        <i class="fas fa-trash"></i> Delete
-                    </a>
-                </li>
-                <li class="nav-item">
-                    <form method="post" action="{% url 'logout' %}" class="d-inline">
-                        {% csrf_token %}
-                        <button type="submit" class="nav-link btn btn-link border-0"
-                                style="background:none;color:inherit;text-decoration:none;">
-                            <i class="fas fa-sign-out-alt"></i> Logout
-                        </button>
-                    </form>
-                </li>
+            </ul>
+            <ul class="navbar-nav align-items-center gap-2">
                 {% if show_theme_toggle %}
-                <li class="nav-item ms-2">
-                    <div class="theme-toggle" onclick="toggleTheme()" role="button">
+                <li class="nav-item">
+                    <div class="theme-toggle" onclick="toggleTheme()" role="button" title="Toggle theme">
                         <i class="fas fa-sun" id="theme-icon"></i>
-                        <span id="theme-text">Light</span>
+                        <span id="theme-text" class="d-none d-md-inline">Light</span>
                     </div>
                 </li>
                 {% endif %}
+                <li class="nav-item dropdown">
+                    <a class="nav-link dropdown-toggle user-chip" href="#" id="userMenu"
+                       role="button" data-bs-toggle="dropdown" aria-expanded="false">
+                        <span class="user-avatar">{{ request.user.username|first|upper }}</span>
+                        <span class="d-none d-md-inline">{{ request.user.username }}</span>
+                    </a>
+                    <ul class="dropdown-menu dropdown-menu-end" aria-labelledby="userMenu">
+                        <li class="dropdown-item-text small text-muted">Signed in as {{ request.user.username }}</li>
+                        <li><hr class="dropdown-divider"></li>
+                        <li>
+                            <form method="post" action="{% url 'logout' %}">
+                                {% csrf_token %}
+                                <button type="submit" class="dropdown-item">
+                                    <i class="fas fa-sign-out-alt me-2"></i>Logout
+                                </button>
+                            </form>
+                        </li>
+                    </ul>
+                </li>
             </ul>
         </div>
     </div>

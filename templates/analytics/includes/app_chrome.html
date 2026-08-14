@@ -1,0 +1,46 @@
+<style>
+/* Shared app chrome */
+.navbar-brand {
+    font-weight: 700;
+    background: linear-gradient(135deg, var(--primary-color, #6366f1), var(--secondary-color, #8b5cf6));
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+    background-clip: text;
+}
+.nav-link.active {
+    color: var(--primary-color, #6366f1) !important;
+}
+.user-chip {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+}
+.user-avatar {
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    background: linear-gradient(135deg, var(--primary-color, #6366f1), var(--secondary-color, #8b5cf6));
+    color: #fff;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 0.75rem;
+    font-weight: 700;
+}
+.dropdown-menu {
+    background: var(--card-bg, #fff);
+    border: 1px solid var(--border-color, #e2e8f0);
+}
+.dropdown-item { color: var(--text-primary, #1e293b); }
+.dropdown-item:hover {
+    background: var(--bg-secondary, #f8fafc);
+    color: var(--primary-color, #6366f1);
+}
+.dropdown-divider { border-color: var(--border-color, #e2e8f0); }
+.theme-toggle {
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+</style>

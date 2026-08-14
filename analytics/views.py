@@ -31,6 +31,7 @@ from .ml_utils import (
     detect_anomalies,
     get_product_performance,
 )
+from .format_utils import compact_number, sparkline_points, pct_change
 
 logger = logging.getLogger(__name__)
 
@@ -156,6 +157,7 @@ def logout_view(request):
 
 
 def calculate_insights(current_data, comparison_data=None):
+    """Build insight cards with headline, metric, delta, and expandable 'why' detail."""
     insights = []
 
     if not current_data.exists():
@@ -171,22 +173,39 @@ def calculate_insights(current_data, comparison_data=None):
     current_conversions = to_float(current_data.aggregate(Sum('conversions'))['conversions__sum'] or 0)
     current_conv_rate = (current_conversions / current_leads * 100) if current_leads > 0 else 0
 
-    products = current_data.values('product').annotate(
+    products = list(current_data.values('product').annotate(
         total=Sum('revenue')
-    ).order_by('-total')
+    ).order_by('-total'))
 
     if products:
         best_product = products[0]
-        worst_product = products[len(products) - 1]
-
+        worst_product = products[-1]
         best_total = to_float(best_product['total'])
         worst_total = to_float(worst_product['total'])
+        share = (best_total / current_revenue * 100) if current_revenue else 0
+
+        product_delta = None
+        if comparison_data and comparison_data.exists():
+            prev_best = to_float(
+                comparison_data.filter(product=best_product['product'])
+                .aggregate(Sum('revenue'))['revenue__sum'] or 0
+            )
+            product_delta = pct_change(best_total, prev_best)
 
         insights.append({
             'type': 'success',
             'icon': '🏆',
             'title': 'Top Performer',
-            'message': f"{best_product['product']} leads with ${best_total:,.2f} in revenue"
+            'headline': best_product['product'],
+            'metric': f"{compact_number(best_total, currency=True)} revenue",
+            'delta': product_delta,
+            'message': f"{best_product['product']} leads with {compact_number(best_total, currency=True)}",
+            'detail': (
+                f"Contributes {share:.1f}% of filtered revenue. "
+                f"Ranked #1 of {len(products)} products in this period."
+            ),
+            'filter_param': 'product',
+            'filter_value': best_product['product'],
         })
 
         if len(products) > 1 and worst_total < best_total * 0.3:
@@ -194,34 +213,63 @@ def calculate_insights(current_data, comparison_data=None):
                 'type': 'warning',
                 'icon': '⚠️',
                 'title': 'Underperformer',
-                'message': f"{worst_product['product']} needs attention (${worst_total:,.2f})"
+                'headline': worst_product['product'],
+                'metric': f"{compact_number(worst_total, currency=True)} revenue",
+                'delta': None,
+                'message': f"{worst_product['product']} needs attention",
+                'detail': (
+                    f"Only {compact_number(worst_total, currency=True)} vs "
+                    f"{compact_number(best_total, currency=True)} for the leader "
+                    f"({(worst_total / best_total * 100) if best_total else 0:.0f}% of top)."
+                ),
+                'filter_param': 'product',
+                'filter_value': worst_product['product'],
             })
 
-    regions = current_data.values('region').annotate(
+    regions = list(current_data.values('region').annotate(
         total=Sum('revenue'),
         total_leads=Sum('leads'),
         total_conversions=Sum('conversions')
-    ).order_by('-total')
+    ).order_by('-total'))
 
     if regions:
         best_region = None
         best_conv_rate = 0
 
         for region in regions:
-            leads = to_float(region['total_leads'] or 1)
+            leads = to_float(region['total_leads'] or 0)
             conversions = to_float(region['total_conversions'] or 0)
             conv_rate = (conversions / leads * 100) if leads > 0 else 0
-
             if conv_rate > best_conv_rate:
                 best_conv_rate = conv_rate
                 best_region = region
 
         if best_region:
+            region_delta = None
+            if comparison_data and comparison_data.exists():
+                prev = comparison_data.filter(region=best_region['region']).aggregate(
+                    total_leads=Sum('leads'), total_conversions=Sum('conversions')
+                )
+                prev_leads = to_float(prev['total_leads'] or 0)
+                prev_conv = to_float(prev['total_conversions'] or 0)
+                prev_rate = (prev_conv / prev_leads * 100) if prev_leads > 0 else 0
+                region_delta = best_conv_rate - prev_rate
+
             insights.append({
                 'type': 'info',
                 'icon': '🌍',
                 'title': 'Best Region',
-                'message': f"{best_region['region']} has highest conversion rate at {best_conv_rate:.1f}%"
+                'headline': best_region['region'],
+                'metric': f"{best_conv_rate:.1f}% conversion",
+                'delta': region_delta,
+                'message': f"{best_region['region']} leads conversion at {best_conv_rate:.1f}%",
+                'detail': (
+                    f"{compact_number(best_region['total_conversions'])} conversions from "
+                    f"{compact_number(best_region['total_leads'])} leads. "
+                    f"Revenue: {compact_number(best_region['total'], currency=True)}."
+                ),
+                'filter_param': 'region',
+                'filter_value': best_region['region'],
             })
 
     if current_conv_rate > 30:
@@ -229,14 +277,26 @@ def calculate_insights(current_data, comparison_data=None):
             'type': 'success',
             'icon': '🎯',
             'title': 'Excellent Conversion',
-            'message': f"Your {current_conv_rate:.1f}% conversion rate is outstanding!"
+            'headline': f"{current_conv_rate:.1f}%",
+            'metric': 'overall conversion rate',
+            'delta': None,
+            'message': f"{current_conv_rate:.1f}% conversion is outstanding",
+            'detail': 'Above the 30% high-performance threshold for this filtered view.',
+            'filter_param': '',
+            'filter_value': '',
         })
-    elif current_conv_rate < 20:
+    elif current_conv_rate < 20 and current_leads > 0:
         insights.append({
             'type': 'warning',
             'icon': '📉',
             'title': 'Low Conversion',
-            'message': f"Conversion rate of {current_conv_rate:.1f}% could be improved"
+            'headline': f"{current_conv_rate:.1f}%",
+            'metric': 'overall conversion rate',
+            'delta': None,
+            'message': f"Conversion of {current_conv_rate:.1f}% could be improved",
+            'detail': 'Below the 20% target. Check underperforming products and regions.',
+            'filter_param': '',
+            'filter_value': '',
         })
 
     if comparison_data and comparison_data.exists():
@@ -248,25 +308,39 @@ def calculate_insights(current_data, comparison_data=None):
             if abs(revenue_change) > 5:
                 icon = '📈' if revenue_change > 0 else '📉'
                 change_type = 'success' if revenue_change > 0 else 'danger'
-                direction = 'up' if revenue_change > 0 else 'down'
                 insights.append({
                     'type': change_type,
                     'icon': icon,
-                    'title': f'Revenue {direction.title()}',
-                    'message': f"Revenue {direction} {abs(revenue_change):.1f}% compared to previous period"
+                    'title': 'Revenue Momentum',
+                    'headline': compact_number(current_revenue, currency=True),
+                    'metric': 'vs previous period',
+                    'delta': revenue_change,
+                    'message': f"Revenue {'up' if revenue_change > 0 else 'down'} {abs(revenue_change):.1f}%",
+                    'detail': (
+                        f"Current {compact_number(current_revenue, currency=True)} vs "
+                        f"previous {compact_number(comp_revenue, currency=True)}."
+                    ),
+                    'filter_param': '',
+                    'filter_value': '',
                 })
 
         if comp_leads > 0:
             leads_change = ((current_leads - comp_leads) / comp_leads * 100)
             if abs(leads_change) > 10:
-                icon = '🚀' if leads_change > 0 else '⬇️'
-                change_type = 'info' if leads_change > 0 else 'warning'
-                direction = 'up' if leads_change > 0 else 'down'
                 insights.append({
-                    'type': change_type,
-                    'icon': icon,
+                    'type': 'info' if leads_change > 0 else 'warning',
+                    'icon': '🚀' if leads_change > 0 else '⬇️',
                     'title': 'Lead Generation',
-                    'message': f"Leads {direction} {abs(leads_change):.1f}% from previous period"
+                    'headline': compact_number(current_leads),
+                    'metric': 'vs previous period',
+                    'delta': leads_change,
+                    'message': f"Leads {'up' if leads_change > 0 else 'down'} {abs(leads_change):.1f}%",
+                    'detail': (
+                        f"Current {compact_number(current_leads)} vs "
+                        f"previous {compact_number(comp_leads)} leads."
+                    ),
+                    'filter_param': '',
+                    'filter_value': '',
                 })
 
     latest_date = current_data.order_by('-date').first()
@@ -276,16 +350,63 @@ def calculate_insights(current_data, comparison_data=None):
             insights.append({
                 'type': 'warning',
                 'icon': '⏰',
-                'title': 'Stale Data',
-                'message': f"Latest data is {days_old} days old. Consider updating!"
+                'title': 'Data Freshness',
+                'headline': f"{days_old} days old",
+                'metric': 'latest record age',
+                'delta': None,
+                'message': f"Latest data is {days_old} days old",
+                'detail': (
+                    f"Most recent date in view: {latest_date.date}. "
+                    "Upload a newer CSV or widen filters if this is unexpected."
+                ),
+                'filter_param': '',
+                'filter_value': '',
             })
 
     return insights[:6]
 
 
+def _build_kpi_sparklines(queryset):
+    """Daily series for KPI sparkline SVGs + trend chart metric switcher."""
+    by_date = list(
+        queryset.values('date')
+        .annotate(
+            revenue=Sum('revenue'),
+            leads=Sum('leads'),
+            conversions=Sum('conversions'),
+        )
+        .order_by('date')
+    )
+    # Cap sparkline resolution for readability
+    if len(by_date) > 60:
+        step = max(1, len(by_date) // 40)
+        by_date = by_date[::step]
+
+    dates = [row['date'].isoformat() for row in by_date]
+    revenue = [float(row['revenue'] or 0) for row in by_date]
+    leads = [float(row['leads'] or 0) for row in by_date]
+    conversions = [float(row['conversions'] or 0) for row in by_date]
+    rates = [
+        (c / l * 100) if l > 0 else 0.0
+        for c, l in zip(conversions, leads)
+    ]
+
+    def pack(series, color):
+        points, _, _ = sparkline_points(series)
+        return {'points': points, 'color': color, 'values': series}
+
+    return {
+        'dates': dates,
+        'revenue': pack(revenue, '#6366f1'),
+        'leads': pack(leads, '#06b6d4'),
+        'conversions': pack(conversions, '#10b981'),
+        'rate': pack(rates, '#f59e0b'),
+    }
+
+
 @login_required
 def dashboard(request):
-    comparison_mode = request.GET.get('compare', '')
+    compare_param = (request.GET.get('compare') or '').strip()
     preset = request.GET.get('preset', '')
 
     sales_data, comparison_data, filter_form = build_sales_queryset(request.user, request.GET)
@@ -300,8 +421,17 @@ def dashboard(request):
     total_conversions = to_float(sales_data.aggregate(Sum('conversions'))['conversions__sum'] or 0)
     conversion_rate = (total_conversions / total_leads * 100) if total_leads > 0 else 0
 
+    comparison_active = bool(comparison_data and comparison_data.exists())
+    # Reflect effective compare state in the UI (auto-on unless explicitly off)
+    if compare_param in ('off', 'none', '0'):
+        comparison_mode = 'off'
+    elif comparison_active:
+        comparison_mode = 'previous'
+    else:
+        comparison_mode = compare_param or ''
+
     comp_metrics = None
-    if comparison_data and comparison_data.exists():
+    if comparison_active:
         comp_revenue = to_float(comparison_data.aggregate(Sum('revenue'))['revenue__sum'] or 0)
         comp_leads = to_float(comparison_data.aggregate(Sum('leads'))['leads__sum'] or 0)
         comp_conversions = to_float(
@@ -328,16 +458,55 @@ def dashboard(request):
             'conv_rate_change': conversion_rate - comp_conv_rate,
         }
 
-    top_products = sales_data.values('product').annotate(
+    top_products_qs = list(sales_data.values('product').annotate(
         total=Sum('revenue')
-    ).order_by('-total')[:5]
+    ).order_by('-total')[:5])
+    top_regions_qs = list(sales_data.values('region').annotate(
+        total=Sum('revenue')
+    ).order_by('-total')[:5])
 
-    top_regions = sales_data.values('region').annotate(
-        total=Sum('revenue')
-    ).order_by('-total')[:5]
+    top_products = []
+    for row in top_products_qs:
+        total = to_float(row['total'])
+        top_products.append({
+            'product': row['product'],
+            'total': total,
+            'share': (total / total_revenue * 100) if total_revenue else 0,
+        })
+    if top_products:
+        lead = top_products[0]['share'] or 1
+        for row in top_products:
+            row['bar'] = min(100.0, row['share'] / lead * 100)
+
+    top_regions = []
+    for row in top_regions_qs:
+        total = to_float(row['total'])
+        top_regions.append({
+            'region': row['region'],
+            'total': total,
+            'share': (total / total_revenue * 100) if total_revenue else 0,
+        })
+    if top_regions:
+        lead = top_regions[0]['share'] or 1
+        for row in top_regions:
+            row['bar'] = min(100.0, row['share'] / lead * 100)
 
     insights = calculate_insights(sales_data, comparison_data)
     charts = generate_plotly_charts(sales_data)
+    sparklines = _build_kpi_sparklines(sales_data) if sales_data.exists() else None
+
+    latest = sales_data.order_by('-date').first()
+    earliest = sales_data.order_by('date').first()
+    data_freshness_days = (today() - latest.date).days if latest else None
+    # Soft label when figures look like large enterprise / synthetic demo data
+    is_demo_scale = total_revenue >= 100_000_000 or total_leads >= 1_000_000
+
+    date_start = filter_form.cleaned_data.get('start_date') if filter_form.is_valid() else None
+    date_end = filter_form.cleaned_data.get('end_date') if filter_form.is_valid() else None
+    if not date_start and earliest:
+        date_start = earliest.date
+    if not date_end and latest:
+        date_end = latest.date
 
     context = {
         'total_revenue': total_revenue,
@@ -352,9 +521,21 @@ def dashboard(request):
         'current_preset': preset,
         'insights': insights,
         'comparison_mode': comparison_mode,
+        'comparison_active': comparison_active,
         'comp_metrics': comp_metrics,
         'filter_product': request.GET.get('product', ''),
         'filter_region': request.GET.get('region', ''),
+        'sparklines': sparklines,
+        'trend_json': json.dumps({
+            'dates': sparklines['dates'] if sparklines else [],
+            'revenue': sparklines['revenue']['values'] if sparklines else [],
+            'leads': sparklines['leads']['values'] if sparklines else [],
+            'conversions': sparklines['conversions']['values'] if sparklines else [],
+        }) if sparklines else '{}',
+        'data_freshness_days': data_freshness_days,
+        'is_demo_scale': is_demo_scale,
+        'date_start': date_start,
+        'date_end': date_end,
     }
     return render(request, 'analytics/dashboard.html', context)
 
@@ -366,6 +547,12 @@ def generate_plotly_charts(queryset):
 
     charts = {}
     plot_kwargs = dict(full_html=False, include_plotlyjs=False)
+    layout_base = dict(
+        height=320,
+        template='plotly_white',
+        margin=dict(l=48, r=24, t=48, b=40),
+        font=dict(family='Inter, system-ui, sans-serif', size=12),
+    )
 
     # Revenue over time
     by_date = list(
@@ -377,44 +564,44 @@ def generate_plotly_charts(queryset):
     fig.add_trace(go.Scatter(
         x=[row['date'] for row in by_date],
         y=[float(row['total'] or 0) for row in by_date],
-        mode='lines+markers',
+        mode='lines',
         name='Revenue',
-        line=dict(color='#3498db', width=3),
-        marker=dict(size=8),
+        line=dict(color='#6366f1', width=2.5),
+        fill='tozeroy',
+        fillcolor='rgba(99, 102, 241, 0.12)',
         hovertemplate='<b>Date:</b> %{x}<br><b>Revenue:</b> $%{y:,.2f}<extra></extra>',
     ))
     fig.update_layout(
-        title='Revenue Over Time',
-        xaxis_title='Date',
+        title='Revenue Trend',
+        xaxis_title='',
         yaxis_title='Revenue ($)',
         hovermode='x unified',
-        height=400,
-        template='plotly_white',
+        **layout_base,
     )
     charts['revenue_trend'] = fig.to_html(**plot_kwargs)
 
-    # Revenue by product
+    # Revenue by product (horizontal bars — denser)
     by_product = list(
         queryset.values('product')
         .annotate(total=Sum('revenue'))
-        .order_by('-total')
+        .order_by('total')
     )
     product_labels = [row['product'] for row in by_product]
     product_totals = [float(row['total'] or 0) for row in by_product]
 
     fig = go.Figure()
     fig.add_trace(go.Bar(
-        x=product_labels,
-        y=product_totals,
-        marker_color='#2ecc71',
-        hovertemplate='<b>%{x}</b><br>Revenue: $%{y:,.2f}<extra></extra>',
+        y=product_labels,
+        x=product_totals,
+        orientation='h',
+        marker_color='#8b5cf6',
+        hovertemplate='<b>%{y}</b><br>Revenue: $%{x:,.2f}<extra></extra>',
     ))
     fig.update_layout(
-        title='Revenue by Product',
-        xaxis_title='Product',
-        yaxis_title='Revenue ($)',
-        height=400,
-        template='plotly_white',
+        title='Sales by Product',
+        xaxis_title='Revenue ($)',
+        yaxis_title='',
+        **layout_base,
     )
     charts['product_revenue'] = fig.to_html(**plot_kwargs)
 
@@ -422,14 +609,15 @@ def generate_plotly_charts(queryset):
     fig.add_trace(go.Pie(
         labels=product_labels,
         values=product_totals,
+        hole=0.45,
         hovertemplate='<b>%{label}</b><br>Revenue: $%{value:,.2f}<br>Share: %{percent}<extra></extra>',
         textposition='inside',
-        textinfo='percent+label',
+        textinfo='percent',
+        marker=dict(colors=['#6366f1', '#8b5cf6', '#a78bfa', '#c4b5fd', '#818cf8', '#4f46e5']),
     ))
     fig.update_layout(
-        title='Revenue Distribution by Product',
-        height=400,
-        template='plotly_white',
+        title='Product Mix',
+        **layout_base,
     )
     charts['product_pie'] = fig.to_html(**plot_kwargs)
 
@@ -450,15 +638,14 @@ def generate_plotly_charts(queryset):
     fig.add_trace(go.Bar(
         x=region_labels,
         y=conv_rates,
-        marker_color='#e74c3c',
+        marker_color='#06b6d4',
         hovertemplate='<b>%{x}</b><br>Conversion Rate: %{y:.2f}%<extra></extra>',
     ))
     fig.update_layout(
-        title='Conversion Rate by Region',
-        xaxis_title='Region',
+        title='Conversion by Region',
+        xaxis_title='',
         yaxis_title='Conversion Rate (%)',
-        height=400,
-        template='plotly_white',
+        **layout_base,
     )
     charts['region_conversion'] = fig.to_html(**plot_kwargs)
 
@@ -466,20 +653,21 @@ def generate_plotly_charts(queryset):
     by_region_rev = list(
         queryset.values('region')
         .annotate(total=Sum('revenue'))
-        .order_by('-total')
+        .order_by('total')
     )
     fig = go.Figure()
-    fig.add_trace(go.Pie(
-        labels=[row['region'] for row in by_region_rev],
-        values=[float(row['total'] or 0) for row in by_region_rev],
-        hovertemplate='<b>%{label}</b><br>Revenue: $%{value:,.2f}<br>Share: %{percent}<extra></extra>',
-        textposition='inside',
-        textinfo='percent+label',
+    fig.add_trace(go.Bar(
+        y=[row['region'] for row in by_region_rev],
+        x=[float(row['total'] or 0) for row in by_region_rev],
+        orientation='h',
+        marker_color='#10b981',
+        hovertemplate='<b>%{y}</b><br>Revenue: $%{x:,.2f}<extra></extra>',
     ))
     fig.update_layout(
-        title='Revenue Distribution by Region',
-        height=400,
-        template='plotly_white',
+        title='Regional Performance',
+        xaxis_title='Revenue ($)',
+        yaxis_title='',
+        **layout_base,
     )
     charts['region_pie'] = fig.to_html(**plot_kwargs)
 
@@ -495,21 +683,21 @@ def generate_plotly_charts(queryset):
         name='Leads',
         x=funnel_labels,
         y=[float(row['total_leads'] or 0) for row in by_product_funnel],
-        marker_color='#3498db',
+        marker_color='#6366f1',
     ))
     fig.add_trace(go.Bar(
         name='Conversions',
         x=funnel_labels,
         y=[float(row['total_conversions'] or 0) for row in by_product_funnel],
-        marker_color='#2ecc71',
+        marker_color='#10b981',
     ))
     fig.update_layout(
-        title='Leads vs Conversions by Product',
-        xaxis_title='Product',
+        title='Leads vs Conversions',
+        xaxis_title='',
         yaxis_title='Count',
         barmode='group',
-        height=400,
-        template='plotly_white',
+        legend=dict(orientation='h', yanchor='bottom', y=1.02, x=0),
+        **layout_base,
     )
     charts['leads_conversions'] = fig.to_html(**plot_kwargs)
 

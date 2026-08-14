@@ -26,21 +26,21 @@ class CSVUploadForm(forms.ModelForm):
 class FilterForm(forms.Form):
     start_date = forms.DateField(
         required=False,
-        widget=forms.DateInput(attrs={'type': 'date', 'class': 'form-control'}),
+        widget=forms.DateInput(attrs={'type': 'date', 'class': 'form-control form-control-sm'}),
     )
     end_date = forms.DateField(
         required=False,
-        widget=forms.DateInput(attrs={'type': 'date', 'class': 'form-control'}),
+        widget=forms.DateInput(attrs={'type': 'date', 'class': 'form-control form-control-sm'}),
     )
     product = forms.ChoiceField(
         required=False,
         choices=[('', 'All Products')],
-        widget=forms.Select(attrs={'class': 'form-control'}),
+        widget=forms.Select(attrs={'class': 'form-select form-select-sm'}),
     )
     region = forms.ChoiceField(
         required=False,
         choices=[('', 'All Regions')],
-        widget=forms.Select(attrs={'class': 'form-control'}),
+        widget=forms.Select(attrs={'class': 'form-select form-select-sm'}),
     )
 
     def __init__(self, *args, user=None, **kwargs):
