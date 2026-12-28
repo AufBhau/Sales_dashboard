@@ -2,7 +2,7 @@
 
 Django sales analytics app: upload CSVs, explore metrics with filters and charts, export reports, run Prophet forecasts, and ask optional Mistral AI questions about your data.
 
-**Live stack:** Django 5 · Pandas · Plotly · Prophet · ReportLab · Gunicorn · WhiteNoise · Railway-ready
+**Live stack:** Django 5 · Pandas · Plotly · Prophet · ReportLab · WhiteNoise · Vercel + Neon Postgres
 
 ---
 
@@ -24,11 +24,11 @@ Django sales analytics app: upload CSVs, explore metrics with filters and charts
 |-------|--------|
 | Backend | Django 5.2, SQLite (local) / Postgres (`DATABASE_URL`) |
 | Data | Pandas, NumPy |
-| Charts | Plotly |
+| Charts | Plotly.js (dashboard), ReportLab vector charts (PDF) |
 | Forecasting | Prophet |
 | Reports | openpyxl, ReportLab |
 | AI | Mistral API (optional) |
-| Deploy | Gunicorn, WhiteNoise, Railway (`Procfile` + `railway.json`) |
+| Deploy | Vercel (`vercel.json`) with Neon Postgres; Railway config also included |
 
 ---
 
@@ -88,7 +88,7 @@ Copy `.env.example` → `.env`. Never commit `.env`.
 | `DJANGO_DEBUG` | `True` locally, `False` in production |
 | `DJANGO_SECRET_KEY` | Required when `DEBUG=False` |
 | `DJANGO_ALLOWED_HOSTS` | Comma-separated hosts |
-| `CSRF_TRUSTED_ORIGINS` | Full origins, e.g. `https://your-app.up.railway.app` |
+| `CSRF_TRUSTED_ORIGINS` | Full origins, e.g. `https://example.com`. Vercel hostnames are added automatically |
 | `MISTRAL_API_KEY` | Enables dashboard AI chat |
 | `DATABASE_URL` | Postgres URL in production (`dj-database-url`); defaults to SQLite |
 
@@ -149,10 +149,39 @@ sales_dashboard/
 ├── media/               # Uploaded files (gitignored)
 ├── manage.py
 ├── requirements.txt
+├── vercel.json         # Vercel deploy config
 ├── Procfile             # Gunicorn process
 ├── railway.json         # Railway deploy config
 └── .env.example
 ```
+
+---
+
+## Tests
+
+```bash
+python manage.py test
+```
+
+Run with `DJANGO_DEBUG=True` (set in your local `.env`).
+
+---
+
+## Deploy on Vercel (free) with Neon
+
+1. Create a Neon project in **Singapore** (`aws-ap-southeast-1`), next to the app's `sin1` region, and copy its **pooled** connection string.
+2. Import the GitHub repo in Vercel. Django is detected automatically.
+3. Before the first deploy, add these environment variables:
+
+| Variable | Value |
+|----------|-------|
+| `DATABASE_URL` | Neon pooled connection string |
+| `DJANGO_SECRET_KEY` | Long random string |
+| `MISTRAL_API_KEY` | Optional, enables AI chat |
+
+Each deploy runs migrations and creates the cache table (see `buildCommand` in `vercel.json`).
+
+Differences on Vercel: uploads are limited to 4.3 MB, original CSV files are not kept (only the imported rows), and rate limits are stored in Postgres so all instances share them.
 
 ---
 
