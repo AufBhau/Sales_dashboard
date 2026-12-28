@@ -540,7 +540,7 @@ def build_chart_payloads(aggs):
                 'textposition': 'outside',
                 'cliponaxis': False,
                 'insidetextanchor': 'middle',
-                'textfont': {'size': 11, 'color': '#334155'},
+                'textfont': {'size': 11},
                 'marker': {
                     'color': product_totals,
                     'colorscale': [
@@ -647,7 +647,7 @@ def build_chart_payloads(aggs):
                 'text': region_text,
                 'textposition': 'outside',
                 'cliponaxis': False,
-                'textfont': {'size': 11, 'color': '#334155'},
+                'textfont': {'size': 11},
                 'marker': {
                     'color': region_totals,
                     'colorscale': [
@@ -697,7 +697,7 @@ def build_chart_payloads(aggs):
                 'text': [f"{r['rate']:.1f}%" for r in region_conv_hbar],
                 'textposition': 'outside',
                 'cliponaxis': False,
-                'textfont': {'size': 11, 'color': '#334155'},
+                'textfont': {'size': 11},
                 'marker': {
                     'color': [r['rate'] for r in region_conv_hbar],
                     'colorscale': [
@@ -771,7 +771,7 @@ def build_chart_payloads(aggs):
                     ],
                     'textposition': 'outside',
                     'cliponaxis': False,
-                    'textfont': {'size': 10, 'color': '#64748b'},
+                    'textfont': {'size': 10},
                     'hovertemplate': (
                         '<b>%{y}</b><br>Conversions: %{customdata}<extra></extra>'
                     ),

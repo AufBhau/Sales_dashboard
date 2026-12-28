@@ -1,11 +1,13 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "regions": ["sin1"],
+  "regions": [
+    "sin1"
+  ],
   "buildCommand": "python manage.py migrate --noinput && python manage.py createcachetable",
   "functions": {
     "config/wsgi.py": {
       "maxDuration": 60,
-      "excludeFiles": "{*.csv,generate_*.py,course_videos/**,media/**,venv/**,db.sqlite3}"
+      "excludeFiles": "{docs/**,*.csv,generate_*.py,course_videos/**,media/**,venv/**,db.sqlite3}"
     }
   }
 }

@@ -1,34 +1,56 @@
 # SalesDash
 
-Django sales analytics app: upload CSVs, explore metrics with filters and charts, export reports, run Prophet forecasts, and ask optional AI questions about your data.
+Upload your sales CSVs and get an interactive dashboard, a 30-day revenue forecast, downloadable reports, and an AI assistant that answers questions about your numbers.
 
-**Live stack:** Django 5 · Pandas · Plotly · Prophet · ReportLab · WhiteNoise · Vercel + Neon Postgres
+**[Live demo](https://sales-dashboard-opal-eta.vercel.app/)** · Python · Django 5.2 · PostgreSQL · Prophet · Plotly · Vercel
+
+![SalesDash overview: KPIs, insights and charts](docs/dashboard.png)
+
+![30-day revenue forecast with a 95% confidence band](docs/forecast.png)
+
+**Try it:** sign up on the live demo, download [`sales_data_full_year.csv`](sales_data_full_year.csv) (18,275 synthetic rows), and upload it from **Data → Upload**.
 
 ---
 
 ## Features
 
-- **CSV upload** — Import sales rows (append or replace); download a sample template
-- **Interactive dashboard** — Revenue, leads, conversions, rankings, sparklines, and Plotly charts with date / product / region filters
-- **ML dashboard** — Prophet revenue forecast, trend analysis, anomaly detection, and product performance
-- **Exports** — Filtered CSV, Excel, and PDF reports
-- **AI chat** (optional) — Ask natural-language questions about your uploaded data (Groq or Mistral)
-- **Auth** — Sign up, login, per-user data isolation
-- **Dark / light theme** on the marketing and app UI
+- **CSV import** with append or replace. Invalid rows are skipped and counted, not silently accepted.
+- **Dashboard** with KPIs, automatic insights, rankings and charts, filtered by date, product and region, with comparison to the previous period.
+- **Forecasting** with Prophet, plus growth trends, anomaly detection (z-score) and product performance scores.
+- **Reports** in CSV, Excel and PDF that respect the active filters.
+- **AI chat** that answers questions from a summary of your data (Groq, or Mistral).
+- **Accounts** with each user's data kept separate, and light and dark themes.
 
 ---
 
-## Tech stack
+## How it works
+
+```mermaid
+flowchart LR
+    U[Browser] --> V[Django on Vercel]
+    V --> DB[(Neon Postgres)]
+    V --> P[Prophet forecast]
+    V --> R[ReportLab / openpyxl reports]
+    V --> A[Groq AI chat]
+```
 
 | Layer | Tools |
-|-------|--------|
-| Backend | Django 5.2, SQLite (local) / Postgres (`DATABASE_URL`) |
-| Data | Pandas, NumPy |
-| Charts | Plotly.js (dashboard), ReportLab vector charts (PDF) |
-| Forecasting | Prophet |
-| Reports | openpyxl, ReportLab |
-| AI | Groq or Mistral API (optional) |
-| Deploy | Vercel (`vercel.json`) with Neon Postgres |
+|-------|-------|
+| Backend | Django 5.2 |
+| Database | PostgreSQL on Neon (production), SQLite (local) |
+| Data and forecasting | Pandas, Prophet |
+| Charts | Plotly.js in the browser, ReportLab vector charts in PDFs |
+| Reports | ReportLab, openpyxl |
+| AI chat | Groq or Mistral API |
+| Hosting | Vercel |
+
+### Engineering notes
+
+- **Aggregation happens in SQL.** Dashboard totals, rankings and chart data come from grouped queries, backed by composite indexes that start with the user, instead of loading rows into Python.
+- **Imports are chunked.** CSVs are read 5,000 rows at a time, validated with Pandas, and inserted with `bulk_create` inside one transaction, so a failed import changes nothing.
+- **PDF reports do not need a browser.** Charts were first rendered through headless Chrome. Drawing them directly with ReportLab cut a 78,784-row report from about 10 s and over 1 GB of memory to about 0.2 s and under 300 MB (measured locally).
+- **It runs without a permanent disk.** On Vercel, imports are never written to storage, and rate limits and cached forecasts live in Postgres so all instances share them.
+- **Security:** database constraints reject bad values, spreadsheet exports neutralise formula injection, chart data is escaped, and login, signup and chat are rate limited.
 
 ---
 
@@ -114,9 +136,9 @@ date, product, region, revenue, leads, conversions
 
 Sample generators in the repo:
 
-- `generate_small_dataset.py`
-- `generate_sales_data.py`
-- `generate_realistic_sales_data.py`
+- `generate_small_dataset.py` → `sales_data_30_days.csv`
+- `generate_sales_data.py` → `sales_data_full_year.csv`
+- `generate_realistic_sales_data.py` → `sales_data_realistic.csv`
 
 Or download a template from **Upload → sample CSV template** (or `/sample-csv/` when logged in).
 
@@ -146,11 +168,11 @@ sales_dashboard/
 ├── analytics/           # App: models, views, ML, AI, PDF, forms
 ├── config/              # Django settings, URLs, WSGI/ASGI
 ├── templates/analytics/ # HTML templates
-├── static/              # Static assets
-├── media/               # Uploaded files (gitignored)
+├── docs/                # README screenshots
+├── media/               # Local uploads (created on first import, gitignored)
 ├── manage.py
 ├── requirements.txt
-├── vercel.json         # Vercel deploy config
+├── vercel.json          # Vercel deploy config
 └── .env.example
 ```
 
@@ -162,7 +184,7 @@ sales_dashboard/
 python manage.py test
 ```
 
-Run with `DJANGO_DEBUG=True` (set in your local `.env`).
+Needs `DJANGO_DEBUG=True` in your local `.env`. The suite covers uploads, exports, forecasting, access rules, security and the hosting-specific behaviour.
 
 ---
 
@@ -187,6 +209,7 @@ Differences on Vercel: uploads are limited to 4.3 MB, original CSV files are not
 ## Troubleshooting
 
 - **CSRF 403 on login (especially Brave):** Disable Shields for `127.0.0.1`, clear site cookies for `127.0.0.1` / `localhost`, hard-refresh, then try again (or use Chrome/Edge Incognito).
+- **Charts do not appear:** an ad or script blocker (such as Brave Shields) may be blocking `cdn.plot.ly`.
 - **Forecast empty / error:** Upload more daily history (≥ 10 distinct dates). Confirm `prophet` installed from `requirements.txt`.
 - **AI chat disabled:** Set a valid `GROQ_API_KEY` or `MISTRAL_API_KEY` in `.env` and restart the server.
 
@@ -194,4 +217,4 @@ Differences on Vercel: uploads are limited to 4.3 MB, original CSV files are not
 
 ## License
 
-Private / personal project unless otherwise stated. Add a license file if you open-source it.
+Personal portfolio project by [Anuj Srivastava](https://github.com/AufBhau). No open-source license has been granted.

@@ -472,3 +472,36 @@ class ForecastChartScriptTests(TestCase):
         for chart in ("'forecastChart'", "'trendingChart'"):
             before = html[:html.index(f'Plotly.newPlot({chart}')]
             self.assertIn('DOMContentLoaded', before[before.rindex('<script>'):])
+
+
+class DataIsolationTests(TestCase):
+    """One account must never see or change another account's rows."""
+
+    def setUp(self):
+        cache.clear()
+        self.owner = User.objects.create_user('owner', password='test-pass-12345')
+        self.other = User.objects.create_user('other', password='test-pass-12345')
+        _seed_sales(self.owner, days=12, product='OwnerOnlyProduct')
+        self.client.force_login(self.other)
+
+    def test_other_users_data_is_never_shown(self):
+        for page in ('dashboard', 'ml_dashboard', 'export_report'):
+            with self.subTest(page=page):
+                response = self.client.get(reverse(page))
+                self.assertEqual(response.status_code, 200)
+                self.assertNotContains(response, 'OwnerOnlyProduct')
+
+    def test_delete_all_only_removes_own_rows(self):
+        self.client.post(reverse('delete_data'), {'delete_type': 'all'})
+        self.assertEqual(SalesData.objects.filter(uploaded_by=self.owner).count(), 24)
+
+    def test_private_pages_require_login(self):
+        self.client.logout()
+        for page in ('dashboard', 'ml_dashboard', 'upload_csv', 'export_report',
+                     'export_excel', 'export_pdf', 'delete_data', 'chat_query'):
+            with self.subTest(page=page):
+                response = self.client.get(reverse(page))
+                self.assertRedirects(
+                    response, f"{reverse('login')}?next={reverse(page)}",
+                    fetch_redirect_response=False,
+                )
