@@ -705,9 +705,9 @@ def chat_query(request):
             return JsonResponse({'error': 'Question is too long.'}, status=400)
 
         sales_data = SalesData.objects.filter(uploaded_by=request.user)
-        from .ai_utils import ask_mistral
+        from .ai_utils import ask_ai
 
-        answer = ask_mistral(question, sales_data)
+        answer = ask_ai(question, sales_data)
         return JsonResponse({'answer': answer})
 
     except Exception:

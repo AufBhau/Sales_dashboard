@@ -5,6 +5,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 from io import BytesIO
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 from django.conf import settings as dj_settings
 from django.contrib.auth.models import User
@@ -13,6 +14,7 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import Client, RequestFactory, SimpleTestCase, TestCase, override_settings
 from django.urls import reverse
 
+from .ai_utils import ask_ai
 from .ml_utils import analyze_trends, detect_anomalies, forecast_revenue
 from .models import CSVUpload, SalesData
 
@@ -248,7 +250,7 @@ class ChatCsrfTests(TestCase):
         self.assertIsNotNone(match)
         csrf_token = match.group(1)
 
-        with patch('analytics.ai_utils.ask_mistral', return_value='ok'):
+        with patch('analytics.ai_utils.ask_ai', return_value='ok'):
             chat = self.client.post(
                 reverse('chat_query'),
                 data=json.dumps({'question': 'What is revenue?'}),
@@ -440,3 +442,44 @@ class HostingTests(TestCase):
         other = visitor.post(reverse('login'), bad, headers={'x-real-ip': '2.2.2.2'})
         self.assertContains(blocked, 'Too many login attempts')
         self.assertNotContains(other, 'Too many login attempts')
+
+
+AI_TEST_CONFIG = {
+    'provider': 'Test', 'url': 'https://ai.invalid/chat', 'api_key': 'k',
+    'model': 'm', 'extra': {'reasoning_effort': 'low'},
+}
+
+
+@override_settings(AI_CHAT=AI_TEST_CONFIG)
+class AiProviderTests(TestCase):
+    def _ask(self, **patch_kwargs):
+        with patch('analytics.ai_utils.urllib.request.urlopen', **patch_kwargs) as urlopen:
+            return ask_ai('Total revenue?', SalesData.objects.all()), urlopen
+
+    def test_sends_configured_model_and_returns_answer(self):
+        reply = BytesIO(json.dumps({'choices': [{'message': {'content': 'Hello'}}]}).encode())
+        answer, urlopen = self._ask(return_value=reply)
+        request = urlopen.call_args.args[0]
+        body = json.loads(request.data)
+        self.assertEqual(answer, 'Hello')
+        self.assertEqual(request.full_url, AI_TEST_CONFIG['url'])
+        self.assertEqual((body['model'], body['reasoning_effort']), ('m', 'low'))
+
+    def test_usage_limit_is_explained(self):
+        error = HTTPError('https://ai.invalid', 429, 'limit', {}, BytesIO(b'{}'))
+        with self.assertLogs('analytics.ai_utils', 'ERROR'):
+            answer, _ = self._ask(side_effect=error)
+        self.assertIn('usage limit', answer)
+
+
+class ForecastChartScriptTests(TestCase):
+    def test_charts_wait_for_deferred_plotly(self):
+        """Plotly is loaded with defer, so inline chart code must not run at parse time."""
+        cache.clear()
+        user = User.objects.create_user('chart', password='test-pass-12345')
+        _seed_sales(user)
+        self.client.force_login(user)
+        html = self.client.get(reverse('ml_dashboard')).content.decode()
+        for chart in ("'forecastChart'", "'trendingChart'"):
+            before = html[:html.index(f'Plotly.newPlot({chart}')]
+            self.assertIn('DOMContentLoaded', before[before.rindex('<script>'):])

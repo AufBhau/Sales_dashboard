@@ -170,7 +170,24 @@ LOGIN_URL = 'login'
 LOGIN_REDIRECT_URL = 'dashboard'
 LOGOUT_REDIRECT_URL = 'login'
 
-MISTRAL_API_KEY = os.environ.get('MISTRAL_API_KEY', '')
+# AI chat. Both providers share the same request format. Groq is used when its key
+# is set because it has a free API tier; Mistral's API needs billing enabled.
+if os.environ.get('GROQ_API_KEY'):
+    AI_CHAT = {
+        'provider': 'Groq',
+        'url': 'https://api.groq.com/openai/v1/chat/completions',
+        'api_key': os.environ['GROQ_API_KEY'].strip(),
+        'model': os.environ.get('AI_MODEL', 'openai/gpt-oss-20b'),
+        'extra': {'reasoning_effort': 'low'},
+    }
+else:
+    AI_CHAT = {
+        'provider': 'Mistral',
+        'url': 'https://api.mistral.ai/v1/chat/completions',
+        'api_key': os.environ.get('MISTRAL_API_KEY', '').strip(),
+        'model': os.environ.get('AI_MODEL', 'mistral-small-latest'),
+        'extra': {},
+    }
 
 # Invalidate cookies signed with the old committed SECRET_KEY
 CSRF_COOKIE_NAME = 'csrftoken_v2'

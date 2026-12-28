@@ -11,7 +11,7 @@ logger = logging.getLogger(__name__)
 def build_data_context(sales_queryset):
     """
     Summarizes sales data into a compact string
-    so Mistral understands what data is available.
+    so the model understands what data is available.
     """
     if not sales_queryset.exists():
         return "No sales data available yet."
@@ -57,19 +57,22 @@ Top Regions by Revenue:
     return context
 
 
-def ask_mistral(user_question, sales_queryset):
+def ask_ai(user_question, sales_queryset):
     """
-    Sends user question + sales data context to Mistral API
+    Sends user question + sales data context to the configured AI provider
     and returns the answer as a string.
     """
-    if not settings.MISTRAL_API_KEY:
-        return "AI chat is not configured. Set the MISTRAL_API_KEY environment variable."
+    config = settings.AI_CHAT
+    if not config['api_key']:
+        return "AI chat is not configured. Set GROQ_API_KEY or MISTRAL_API_KEY."
 
     data_context = build_data_context(sales_queryset)
 
     payload = json.dumps({
-        "model": "mistral-small-latest",
-        "max_tokens": 300,
+        "model": config['model'],
+        # Reasoning models spend part of this before the visible answer.
+        "max_tokens": 1000,
+        **config['extra'],
         "messages": [
             {
                 "role": "system",
@@ -87,11 +90,13 @@ Keep answers short (2-4 sentences) and business-focused.
     }).encode('utf-8')
 
     req = urllib.request.Request(
-        "https://api.mistral.ai/v1/chat/completions",
+        config['url'],
         data=payload,
         headers={
             "Content-Type": "application/json",
-            "Authorization": f"Bearer {settings.MISTRAL_API_KEY}"
+            "Authorization": f"Bearer {config['api_key']}",
+            # Some providers block the default Python-urllib agent.
+            "User-Agent": "SalesDash/1.0",
         },
         method="POST"
     )
@@ -99,10 +104,16 @@ Keep answers short (2-4 sentences) and business-focused.
     try:
         with urllib.request.urlopen(req, timeout=30) as response:
             result = json.loads(response.read().decode())
-            return result['choices'][0]['message']['content']
+            answer = result['choices'][0]['message'].get('content')
+            return answer or "I couldn't come up with an answer. Try rephrasing the question."
     except urllib.error.HTTPError as e:
-        logger.error('Mistral API HTTP error %s: %s', e.code, e.read().decode(errors='replace'))
+        logger.error(
+            '%s API HTTP error %s: %s',
+            config['provider'], e.code, e.read().decode(errors='replace')[:500],
+        )
+        if e.code == 429:
+            return "The AI service has reached its usage limit. Please try again later."
         return "The AI service is temporarily unavailable. Please try again later."
     except Exception:
-        logger.exception('Mistral API request failed')
+        logger.exception('%s API request failed', config['provider'])
         return "Sorry, I couldn't process that right now. Please try again."

@@ -1,6 +1,6 @@
 # SalesDash
 
-Django sales analytics app: upload CSVs, explore metrics with filters and charts, export reports, run Prophet forecasts, and ask optional Mistral AI questions about your data.
+Django sales analytics app: upload CSVs, explore metrics with filters and charts, export reports, run Prophet forecasts, and ask optional AI questions about your data.
 
 **Live stack:** Django 5 · Pandas · Plotly · Prophet · ReportLab · WhiteNoise · Vercel + Neon Postgres
 
@@ -12,7 +12,7 @@ Django sales analytics app: upload CSVs, explore metrics with filters and charts
 - **Interactive dashboard** — Revenue, leads, conversions, rankings, sparklines, and Plotly charts with date / product / region filters
 - **ML dashboard** — Prophet revenue forecast, trend analysis, anomaly detection, and product performance
 - **Exports** — Filtered CSV, Excel, and PDF reports
-- **AI chat** (optional) — Ask natural-language questions about your uploaded data via Mistral
+- **AI chat** (optional) — Ask natural-language questions about your uploaded data (Groq or Mistral)
 - **Auth** — Sign up, login, per-user data isolation
 - **Dark / light theme** on the marketing and app UI
 
@@ -27,7 +27,7 @@ Django sales analytics app: upload CSVs, explore metrics with filters and charts
 | Charts | Plotly.js (dashboard), ReportLab vector charts (PDF) |
 | Forecasting | Prophet |
 | Reports | openpyxl, ReportLab |
-| AI | Mistral API (optional) |
+| AI | Groq or Mistral API (optional) |
 | Deploy | Vercel (`vercel.json`) with Neon Postgres; Railway config also included |
 
 ---
@@ -37,7 +37,7 @@ Django sales analytics app: upload CSVs, explore metrics with filters and charts
 ### Prerequisites
 
 - Python 3.11+
-- (Optional) [Mistral API key](https://console.mistral.ai/) for dashboard chat
+- (Optional) [Groq API key](https://console.groq.com/keys) (free tier) or Mistral key for dashboard chat
 
 ### Setup (Windows / PowerShell)
 
@@ -50,7 +50,7 @@ python -m venv venv
 pip install -r requirements.txt
 
 copy .env.example .env
-# Edit .env — set DJANGO_SECRET_KEY; add MISTRAL_API_KEY if you want AI chat
+# Edit .env — set DJANGO_SECRET_KEY; add GROQ_API_KEY if you want AI chat
 
 python manage.py migrate
 python manage.py createsuperuser
@@ -89,7 +89,8 @@ Copy `.env.example` → `.env`. Never commit `.env`.
 | `DJANGO_SECRET_KEY` | Required when `DEBUG=False` |
 | `DJANGO_ALLOWED_HOSTS` | Comma-separated hosts |
 | `CSRF_TRUSTED_ORIGINS` | Full origins, e.g. `https://example.com`. Vercel hostnames are added automatically |
-| `MISTRAL_API_KEY` | Enables dashboard AI chat |
+| `GROQ_API_KEY` | Enables AI chat (free tier) |
+| `MISTRAL_API_KEY` | Alternative AI chat provider, needs billing |
 | `DATABASE_URL` | Postgres URL in production (`dj-database-url`); defaults to SQLite |
 
 ---
@@ -177,7 +178,7 @@ Run with `DJANGO_DEBUG=True` (set in your local `.env`).
 |----------|-------|
 | `DATABASE_URL` | Neon pooled connection string |
 | `DJANGO_SECRET_KEY` | Long random string |
-| `MISTRAL_API_KEY` | Optional, enables AI chat |
+| `GROQ_API_KEY` | Optional, enables AI chat |
 
 Each deploy runs migrations and creates the cache table (see `buildCommand` in `vercel.json`).
 
@@ -207,7 +208,7 @@ Differences on Vercel: uploads are limited to 4.3 MB, original CSV files are not
 
 - **CSRF 403 on login (especially Brave):** Disable Shields for `127.0.0.1`, clear site cookies for `127.0.0.1` / `localhost`, hard-refresh, then try again (or use Chrome/Edge Incognito).
 - **Forecast empty / error:** Upload more daily history (≥ 10 distinct dates). Confirm `prophet` installed from `requirements.txt`.
-- **AI chat disabled:** Set a valid `MISTRAL_API_KEY` in `.env` and restart the server.
+- **AI chat disabled:** Set a valid `GROQ_API_KEY` or `MISTRAL_API_KEY` in `.env` and restart the server.
 
 ---
 

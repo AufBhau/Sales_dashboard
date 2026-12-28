@@ -544,7 +544,8 @@
     {{ ml_insights.forecast.lower_bound|json_script:"forecast-lower" }}
     {{ ml_insights.forecast.upper_bound|json_script:"forecast-upper" }}
     <script>
-    (function() {
+    // Plotly loads with `defer`, so wait until it has run.
+    document.addEventListener('DOMContentLoaded', function() {
         var dates = JSON.parse(document.getElementById('forecast-dates').textContent);
         var preds = JSON.parse(document.getElementById('forecast-preds').textContent);
         var lower = JSON.parse(document.getElementById('forecast-lower').textContent);
@@ -570,13 +571,14 @@
             legend: { orientation: 'h', y: -0.18 },
             hovermode: 'x unified'
         }, { responsive: true, displayModeBar: false });
-    })();
+    });
     </script>
     {% endif %}
 
     {% if ml_insights.trends.trending_products %}
     <script>
-    (function() {
+    // Plotly loads with `defer`, so wait until it has run.
+    document.addEventListener('DOMContentLoaded', function() {
         var products = [];
         var revenues = [];
         {% for product, rev in ml_insights.trends.trending_products.items %}
@@ -609,7 +611,7 @@
             showlegend: false,
             height: Math.max(280, 90 + products.length * 48)
         }, { responsive: true, displayModeBar: false });
-    })();
+    });
     </script>
     {% endif %}
     {% endif %}
