@@ -55,22 +55,11 @@ class SettingsSecurityTests(SimpleTestCase):
         self.assertIn("os.environ.get('DJANGO_DEBUG', 'False')", text)
         self.assertNotIn("os.environ.get('DJANGO_DEBUG', 'True')", text)
 
-    def test_gunicorn_binds_to_port(self):
-        """Deploy commands must bind Gunicorn to the platform PORT."""
-        base = pathlib.Path(dj_settings.BASE_DIR)
-        procfile = (base / 'Procfile').read_text(encoding='utf-8')
-        railway = json.loads((base / 'railway.json').read_text(encoding='utf-8'))
-        start = railway['deploy']['startCommand']
-        self.assertIn('--bind 0.0.0.0', procfile)
-        self.assertIn('PORT', procfile)
-        self.assertIn('--bind 0.0.0.0:$PORT', start)
-
     def test_no_wildcard_csrf_trusted_origins_in_settings(self):
         text = (pathlib.Path(dj_settings.BASE_DIR) / 'config' / 'settings.py').read_text(
             encoding='utf-8'
         )
-        self.assertNotIn('https://*.railway.app', text)
-        self.assertNotIn('https://*.up.railway.app', text)
+        self.assertNotIn('https://*', text)
 
     def test_security_headers_always_enabled(self):
         self.assertTrue(dj_settings.SECURE_CONTENT_TYPE_NOSNIFF)

@@ -28,7 +28,7 @@ Django sales analytics app: upload CSVs, explore metrics with filters and charts
 | Forecasting | Prophet |
 | Reports | openpyxl, ReportLab |
 | AI | Groq or Mistral API (optional) |
-| Deploy | Vercel (`vercel.json`) with Neon Postgres; Railway config also included |
+| Deploy | Vercel (`vercel.json`) with Neon Postgres |
 
 ---
 
@@ -151,8 +151,6 @@ sales_dashboard/
 ├── manage.py
 ├── requirements.txt
 ├── vercel.json         # Vercel deploy config
-├── Procfile             # Gunicorn process
-├── railway.json         # Railway deploy config
 └── .env.example
 ```
 
@@ -183,24 +181,6 @@ Run with `DJANGO_DEBUG=True` (set in your local `.env`).
 Each deploy runs migrations and creates the cache table (see `buildCommand` in `vercel.json`).
 
 Differences on Vercel: uploads are limited to 4.3 MB, original CSV files are not kept (only the imported rows), and rate limits are stored in Postgres so all instances share them.
-
----
-
-## Deploy on Railway
-
-`railway.json` runs migrate, collectstatic, then Gunicorn.
-
-1. Connect the GitHub repo to Railway
-2. Add a Postgres plugin (sets `DATABASE_URL`)
-3. Set environment variables:
-
-| Variable | Example |
-|----------|---------|
-| `DJANGO_DEBUG` | `False` |
-| `DJANGO_SECRET_KEY` | Long random string |
-| `CSRF_TRUSTED_ORIGINS` | `https://YOUR_APP.up.railway.app` |
-| `MISTRAL_API_KEY` | (optional) for chat |
-| `DATABASE_URL` | From Railway Postgres |
 
 ---
 
