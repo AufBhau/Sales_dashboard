@@ -1,3 +1,4 @@
+from django.conf import settings
 from django.shortcuts import render, redirect
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth import login, authenticate, logout
@@ -6,23 +7,35 @@ from django.core.exceptions import ValidationError
 from django.contrib import messages
 from django.http import HttpResponse, JsonResponse
 from django.contrib.auth.models import User
-from django.db import transaction
-from django.db.models import Sum
+from django.db import IntegrityError, transaction
 from django.core.cache import cache
 from django.views.decorators.http import require_POST
 from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import ensure_csrf_cookie
+from django.views.decorators.gzip import gzip_page
 from django.middleware.csrf import get_token
 from .models import SalesData, CSVUpload
-from .forms import CSVUploadForm, FilterForm
+from .forms import CSVUploadForm, FilterForm, invalidate_filter_choices
 from .query_utils import build_sales_queryset, has_active_filters, today
+from .dashboard_data import (
+    build_chart_payloads,
+    build_comp_metrics,
+    build_rankings,
+    build_sparklines,
+    calculate_insights_from_aggs,
+    fetch_comparison_totals,
+    fetch_sales_aggregates,
+)
 import pandas as pd
 from datetime import datetime
+from decimal import Decimal, InvalidOperation
 import csv
 import logging
+import math
+import time
 from openpyxl import Workbook
+from openpyxl.cell import WriteOnlyCell
 from openpyxl.styles import Font, PatternFill, Alignment
-import plotly.graph_objects as go
 import json
 
 from .ml_utils import (
@@ -31,16 +44,27 @@ from .ml_utils import (
     detect_anomalies,
     get_product_performance,
 )
-from .format_utils import compact_number, sparkline_points, pct_change
 
 logger = logging.getLogger(__name__)
+
+# Excel/Sheets treat leading = + - @ as formulas; neutralize on export.
+_FORMULA_PREFIXES = ('=', '+', '-', '@', '\t', '\r')
+
+
+def _csv_safe(value):
+    """Return a string safe for CSV/Excel cells (prevents formula injection)."""
+    text = '' if value is None else str(value)
+    if text.startswith(_FORMULA_PREFIXES):
+        return "'" + text
+    return text
 
 
 def csrf_failure(request, reason=""):
     """Shown instead of the default CSRF 403 — usually stale/blocked browser cookies."""
-    from django.conf import settings as dj_settings
+    import html
 
-    if dj_settings.DEBUG:
+    if settings.DEBUG:
+        safe_reason = html.escape(str(reason))
         body = (
             "<h1>CSRF failed (403)</h1>"
             "<p>This is almost always a browser cookie problem, not a wrong password.</p>"
@@ -51,24 +75,25 @@ def csrf_failure(request, reason=""):
             "<li>Hard refresh (<code>Ctrl+Shift+R</code>) on the login page, then try once.</li>"
             "<li>Or try Chrome/Edge in a fresh Incognito window.</li>"
             "</ol>"
-            f"<p><code>Reason: {reason}</code></p>"
+            f"<p><code>Reason: {safe_reason}</code></p>"
         )
         return HttpResponse(body, status=403, content_type='text/html')
     return HttpResponse('CSRF verification failed. Request aborted.', status=403)
 
 
+def _client_ip(request):
+    """Visitor IP. Behind a host's proxy REMOTE_ADDR is the proxy, shared by everyone."""
+    header = settings.CLIENT_IP_HEADER
+    return (header and request.META.get(header)) or request.META.get('REMOTE_ADDR', 'unknown')
+
+
 def _rate_limit(key, limit, window_seconds):
-    """Simple cache-based rate limit. Returns True if allowed."""
-    count = cache.get(key, 0)
+    """Fixed-window rate limit held in the shared cache. Returns True if allowed."""
+    now = time.time()
+    count, resets_at = cache.get(key) or (0, now + window_seconds)
     if count >= limit:
         return False
-    if count == 0:
-        cache.set(key, 1, window_seconds)
-    else:
-        try:
-            cache.incr(key)
-        except ValueError:
-            cache.set(key, count + 1, window_seconds)
+    cache.set(key, (count + 1, resets_at), max(1, math.ceil(resets_at - now)))
     return True
 
 
@@ -83,7 +108,7 @@ def login_view(request):
     if request.user.is_authenticated:
         return redirect('dashboard')
     if request.method == 'POST':
-        ip = request.META.get('REMOTE_ADDR', 'unknown')
+        ip = _client_ip(request)
         if not _rate_limit(f'login:{ip}', limit=20, window_seconds=300):
             messages.error(request, 'Too many login attempts. Please try again later.')
             return render(request, 'analytics/login.html')
@@ -105,7 +130,7 @@ def signup_view(request):
     if request.user.is_authenticated:
         return redirect('dashboard')
     if request.method == 'POST':
-        ip = request.META.get('REMOTE_ADDR', 'unknown')
+        ip = _client_ip(request)
         if not _rate_limit(f'signup:{ip}', limit=5, window_seconds=3600):
             messages.error(request, 'Too many signup attempts. Please try again later.')
             return render(request, 'analytics/signup.html')
@@ -142,6 +167,9 @@ def signup_view(request):
             )
             messages.success(request, 'Account created! Please login.')
             return redirect('login')
+        except IntegrityError:
+            messages.error(request, 'Username already exists!')
+            return redirect('signup')
         except Exception:
             logger.exception('Signup failed')
             messages.error(request, 'Could not create account. Please try again.')
@@ -156,273 +184,16 @@ def logout_view(request):
     return redirect('login')
 
 
-def calculate_insights(current_data, comparison_data=None):
-    """Build insight cards with headline, metric, delta, and expandable 'why' detail."""
-    insights = []
-
-    if not current_data.exists():
-        return insights
-
-    def to_float(value):
-        if value is None:
-            return 0.0
-        return float(value)
-
-    current_revenue = to_float(current_data.aggregate(Sum('revenue'))['revenue__sum'] or 0)
-    current_leads = to_float(current_data.aggregate(Sum('leads'))['leads__sum'] or 0)
-    current_conversions = to_float(current_data.aggregate(Sum('conversions'))['conversions__sum'] or 0)
-    current_conv_rate = (current_conversions / current_leads * 100) if current_leads > 0 else 0
-
-    products = list(current_data.values('product').annotate(
-        total=Sum('revenue')
-    ).order_by('-total'))
-
-    if products:
-        best_product = products[0]
-        worst_product = products[-1]
-        best_total = to_float(best_product['total'])
-        worst_total = to_float(worst_product['total'])
-        share = (best_total / current_revenue * 100) if current_revenue else 0
-
-        product_delta = None
-        if comparison_data and comparison_data.exists():
-            prev_best = to_float(
-                comparison_data.filter(product=best_product['product'])
-                .aggregate(Sum('revenue'))['revenue__sum'] or 0
-            )
-            product_delta = pct_change(best_total, prev_best)
-
-        insights.append({
-            'type': 'success',
-            'icon': '🏆',
-            'title': 'Top Performer',
-            'headline': best_product['product'],
-            'metric': f"{compact_number(best_total, currency=True)} revenue",
-            'delta': product_delta,
-            'message': f"{best_product['product']} leads with {compact_number(best_total, currency=True)}",
-            'detail': (
-                f"Contributes {share:.1f}% of filtered revenue. "
-                f"Ranked #1 of {len(products)} products in this period."
-            ),
-            'filter_param': 'product',
-            'filter_value': best_product['product'],
-        })
-
-        if len(products) > 1 and worst_total < best_total * 0.3:
-            insights.append({
-                'type': 'warning',
-                'icon': '⚠️',
-                'title': 'Underperformer',
-                'headline': worst_product['product'],
-                'metric': f"{compact_number(worst_total, currency=True)} revenue",
-                'delta': None,
-                'message': f"{worst_product['product']} needs attention",
-                'detail': (
-                    f"Only {compact_number(worst_total, currency=True)} vs "
-                    f"{compact_number(best_total, currency=True)} for the leader "
-                    f"({(worst_total / best_total * 100) if best_total else 0:.0f}% of top)."
-                ),
-                'filter_param': 'product',
-                'filter_value': worst_product['product'],
-            })
-
-    regions = list(current_data.values('region').annotate(
-        total=Sum('revenue'),
-        total_leads=Sum('leads'),
-        total_conversions=Sum('conversions')
-    ).order_by('-total'))
-
-    if regions:
-        best_region = None
-        best_conv_rate = 0
-
-        for region in regions:
-            leads = to_float(region['total_leads'] or 0)
-            conversions = to_float(region['total_conversions'] or 0)
-            conv_rate = (conversions / leads * 100) if leads > 0 else 0
-            if conv_rate > best_conv_rate:
-                best_conv_rate = conv_rate
-                best_region = region
-
-        if best_region:
-            region_delta = None
-            if comparison_data and comparison_data.exists():
-                prev = comparison_data.filter(region=best_region['region']).aggregate(
-                    total_leads=Sum('leads'), total_conversions=Sum('conversions')
-                )
-                prev_leads = to_float(prev['total_leads'] or 0)
-                prev_conv = to_float(prev['total_conversions'] or 0)
-                prev_rate = (prev_conv / prev_leads * 100) if prev_leads > 0 else 0
-                region_delta = best_conv_rate - prev_rate
-
-            insights.append({
-                'type': 'info',
-                'icon': '🌍',
-                'title': 'Best Region',
-                'headline': best_region['region'],
-                'metric': f"{best_conv_rate:.1f}% conversion",
-                'delta': region_delta,
-                'message': f"{best_region['region']} leads conversion at {best_conv_rate:.1f}%",
-                'detail': (
-                    f"{compact_number(best_region['total_conversions'])} conversions from "
-                    f"{compact_number(best_region['total_leads'])} leads. "
-                    f"Revenue: {compact_number(best_region['total'], currency=True)}."
-                ),
-                'filter_param': 'region',
-                'filter_value': best_region['region'],
-            })
-
-    if current_conv_rate > 30:
-        insights.append({
-            'type': 'success',
-            'icon': '🎯',
-            'title': 'Excellent Conversion',
-            'headline': f"{current_conv_rate:.1f}%",
-            'metric': 'overall conversion rate',
-            'delta': None,
-            'message': f"{current_conv_rate:.1f}% conversion is outstanding",
-            'detail': 'Above the 30% high-performance threshold for this filtered view.',
-            'filter_param': '',
-            'filter_value': '',
-        })
-    elif current_conv_rate < 20 and current_leads > 0:
-        insights.append({
-            'type': 'warning',
-            'icon': '📉',
-            'title': 'Low Conversion',
-            'headline': f"{current_conv_rate:.1f}%",
-            'metric': 'overall conversion rate',
-            'delta': None,
-            'message': f"Conversion of {current_conv_rate:.1f}% could be improved",
-            'detail': 'Below the 20% target. Check underperforming products and regions.',
-            'filter_param': '',
-            'filter_value': '',
-        })
-
-    if comparison_data and comparison_data.exists():
-        comp_revenue = to_float(comparison_data.aggregate(Sum('revenue'))['revenue__sum'] or 0)
-        comp_leads = to_float(comparison_data.aggregate(Sum('leads'))['leads__sum'] or 0)
-
-        if comp_revenue > 0:
-            revenue_change = ((current_revenue - comp_revenue) / comp_revenue * 100)
-            if abs(revenue_change) > 5:
-                icon = '📈' if revenue_change > 0 else '📉'
-                change_type = 'success' if revenue_change > 0 else 'danger'
-                insights.append({
-                    'type': change_type,
-                    'icon': icon,
-                    'title': 'Revenue Momentum',
-                    'headline': compact_number(current_revenue, currency=True),
-                    'metric': 'vs previous period',
-                    'delta': revenue_change,
-                    'message': f"Revenue {'up' if revenue_change > 0 else 'down'} {abs(revenue_change):.1f}%",
-                    'detail': (
-                        f"Current {compact_number(current_revenue, currency=True)} vs "
-                        f"previous {compact_number(comp_revenue, currency=True)}."
-                    ),
-                    'filter_param': '',
-                    'filter_value': '',
-                })
-
-        if comp_leads > 0:
-            leads_change = ((current_leads - comp_leads) / comp_leads * 100)
-            if abs(leads_change) > 10:
-                insights.append({
-                    'type': 'info' if leads_change > 0 else 'warning',
-                    'icon': '🚀' if leads_change > 0 else '⬇️',
-                    'title': 'Lead Generation',
-                    'headline': compact_number(current_leads),
-                    'metric': 'vs previous period',
-                    'delta': leads_change,
-                    'message': f"Leads {'up' if leads_change > 0 else 'down'} {abs(leads_change):.1f}%",
-                    'detail': (
-                        f"Current {compact_number(current_leads)} vs "
-                        f"previous {compact_number(comp_leads)} leads."
-                    ),
-                    'filter_param': '',
-                    'filter_value': '',
-                })
-
-    latest_date = current_data.order_by('-date').first()
-    if latest_date:
-        days_old = (today() - latest_date.date).days
-        if days_old > 7:
-            insights.append({
-                'type': 'warning',
-                'icon': '⏰',
-                'title': 'Data Freshness',
-                'headline': f"{days_old} days old",
-                'metric': 'latest record age',
-                'delta': None,
-                'message': f"Latest data is {days_old} days old",
-                'detail': (
-                    f"Most recent date in view: {latest_date.date}. "
-                    "Upload a newer CSV or widen filters if this is unexpected."
-                ),
-                'filter_param': '',
-                'filter_value': '',
-            })
-
-    return insights[:6]
-
-
-def _build_kpi_sparklines(queryset):
-    """Daily series for KPI sparkline SVGs + trend chart metric switcher."""
-    by_date = list(
-        queryset.values('date')
-        .annotate(
-            revenue=Sum('revenue'),
-            leads=Sum('leads'),
-            conversions=Sum('conversions'),
-        )
-        .order_by('date')
-    )
-    # Cap sparkline resolution for readability
-    if len(by_date) > 60:
-        step = max(1, len(by_date) // 40)
-        by_date = by_date[::step]
-
-    dates = [row['date'].isoformat() for row in by_date]
-    revenue = [float(row['revenue'] or 0) for row in by_date]
-    leads = [float(row['leads'] or 0) for row in by_date]
-    conversions = [float(row['conversions'] or 0) for row in by_date]
-    rates = [
-        (c / l * 100) if l > 0 else 0.0
-        for c, l in zip(conversions, leads)
-    ]
-
-    def pack(series, color):
-        points, _, _ = sparkline_points(series)
-        return {'points': points, 'color': color, 'values': series}
-
-    return {
-        'dates': dates,
-        'revenue': pack(revenue, '#6366f1'),
-        'leads': pack(leads, '#06b6d4'),
-        'conversions': pack(conversions, '#10b981'),
-        'rate': pack(rates, '#f59e0b'),
-    }
-
-
 @login_required
 def dashboard(request):
     compare_param = (request.GET.get('compare') or '').strip()
     preset = request.GET.get('preset', '')
 
     sales_data, comparison_data, filter_form = build_sales_queryset(request.user, request.GET)
+    aggs = fetch_sales_aggregates(sales_data)
+    comparison = fetch_comparison_totals(comparison_data) if comparison_data is not None else None
+    comparison_active = comparison is not None
 
-    def to_float(value):
-        if value is None:
-            return 0.0
-        return float(value)
-
-    total_revenue = to_float(sales_data.aggregate(Sum('revenue'))['revenue__sum'] or 0)
-    total_leads = to_float(sales_data.aggregate(Sum('leads'))['leads__sum'] or 0)
-    total_conversions = to_float(sales_data.aggregate(Sum('conversions'))['conversions__sum'] or 0)
-    conversion_rate = (total_conversions / total_leads * 100) if total_leads > 0 else 0
-
-    comparison_active = bool(comparison_data and comparison_data.exists())
-    # Reflect effective compare state in the UI (auto-on unless explicitly off)
     if compare_param in ('off', 'none', '0'):
         comparison_mode = 'off'
     elif comparison_active:
@@ -430,83 +201,27 @@ def dashboard(request):
     else:
         comparison_mode = compare_param or ''
 
-    comp_metrics = None
-    if comparison_active:
-        comp_revenue = to_float(comparison_data.aggregate(Sum('revenue'))['revenue__sum'] or 0)
-        comp_leads = to_float(comparison_data.aggregate(Sum('leads'))['leads__sum'] or 0)
-        comp_conversions = to_float(
-            comparison_data.aggregate(Sum('conversions'))['conversions__sum'] or 0
-        )
-        comp_conv_rate = (comp_conversions / comp_leads * 100) if comp_leads > 0 else 0
+    total_revenue = aggs['revenue']
+    total_leads = aggs['leads']
+    total_conversions = aggs['conversions']
+    conversion_rate = aggs['conversion_rate']
+    comp_metrics = build_comp_metrics(aggs, comparison) if comparison_active else None
+    top_products, top_regions = build_rankings(aggs)
+    insights = calculate_insights_from_aggs(aggs, comparison, today=today())
+    sparklines = build_sparklines(aggs['by_date']) if not aggs['empty'] else None
+    charts_payload = build_chart_payloads(aggs)
 
-        comp_metrics = {
-            'revenue': comp_revenue,
-            'leads': comp_leads,
-            'conversions': comp_conversions,
-            'conversion_rate': comp_conv_rate,
-            'revenue_change': (
-                ((total_revenue - comp_revenue) / comp_revenue * 100) if comp_revenue > 0 else 0
-            ),
-            'leads_change': (
-                ((total_leads - comp_leads) / comp_leads * 100) if comp_leads > 0 else 0
-            ),
-            'conversions_change': (
-                ((total_conversions - comp_conversions) / comp_conversions * 100)
-                if comp_conversions > 0
-                else 0
-            ),
-            'conv_rate_change': conversion_rate - comp_conv_rate,
-        }
-
-    top_products_qs = list(sales_data.values('product').annotate(
-        total=Sum('revenue')
-    ).order_by('-total')[:5])
-    top_regions_qs = list(sales_data.values('region').annotate(
-        total=Sum('revenue')
-    ).order_by('-total')[:5])
-
-    top_products = []
-    for row in top_products_qs:
-        total = to_float(row['total'])
-        top_products.append({
-            'product': row['product'],
-            'total': total,
-            'share': (total / total_revenue * 100) if total_revenue else 0,
-        })
-    if top_products:
-        lead = top_products[0]['share'] or 1
-        for row in top_products:
-            row['bar'] = min(100.0, row['share'] / lead * 100)
-
-    top_regions = []
-    for row in top_regions_qs:
-        total = to_float(row['total'])
-        top_regions.append({
-            'region': row['region'],
-            'total': total,
-            'share': (total / total_revenue * 100) if total_revenue else 0,
-        })
-    if top_regions:
-        lead = top_regions[0]['share'] or 1
-        for row in top_regions:
-            row['bar'] = min(100.0, row['share'] / lead * 100)
-
-    insights = calculate_insights(sales_data, comparison_data)
-    charts = generate_plotly_charts(sales_data)
-    sparklines = _build_kpi_sparklines(sales_data) if sales_data.exists() else None
-
-    latest = sales_data.order_by('-date').first()
-    earliest = sales_data.order_by('date').first()
-    data_freshness_days = (today() - latest.date).days if latest else None
-    # Soft label when figures look like large enterprise / synthetic demo data
+    data_freshness_days = (
+        (today() - aggs['max_date']).days if aggs['max_date'] else None
+    )
     is_demo_scale = total_revenue >= 100_000_000 or total_leads >= 1_000_000
 
     date_start = filter_form.cleaned_data.get('start_date') if filter_form.is_valid() else None
     date_end = filter_form.cleaned_data.get('end_date') if filter_form.is_valid() else None
-    if not date_start and earliest:
-        date_start = earliest.date
-    if not date_end and latest:
-        date_end = latest.date
+    if not date_start and aggs['min_date']:
+        date_start = aggs['min_date']
+    if not date_end and aggs['max_date']:
+        date_end = aggs['max_date']
 
     context = {
         'total_revenue': total_revenue,
@@ -514,8 +229,9 @@ def dashboard(request):
         'total_conversions': total_conversions,
         'conversion_rate': round(conversion_rate, 2),
         'filter_form': filter_form,
-        'charts': charts,
-        'data_count': sales_data.count(),
+        'charts_payload': charts_payload,
+        'has_charts': bool(charts_payload),
+        'data_count': aggs['n'],
         'top_products': top_products,
         'top_regions': top_regions,
         'current_preset': preset,
@@ -526,190 +242,23 @@ def dashboard(request):
         'filter_product': request.GET.get('product', ''),
         'filter_region': request.GET.get('region', ''),
         'sparklines': sparklines,
-        'trend_json': json.dumps({
+        'trend_payload': {
             'dates': sparklines['dates'] if sparklines else [],
             'revenue': sparklines['revenue']['values'] if sparklines else [],
             'leads': sparklines['leads']['values'] if sparklines else [],
             'conversions': sparklines['conversions']['values'] if sparklines else [],
-        }) if sparklines else '{}',
+        } if sparklines else {
+            'dates': [],
+            'revenue': [],
+            'leads': [],
+            'conversions': [],
+        },
         'data_freshness_days': data_freshness_days,
         'is_demo_scale': is_demo_scale,
         'date_start': date_start,
         'date_end': date_end,
     }
     return render(request, 'analytics/dashboard.html', context)
-
-
-def build_plotly_figures(queryset):
-    """Build Plotly figures for the dashboard and PDF export."""
-    if not queryset.exists():
-        return {}
-
-    figures = {}
-    layout_base = dict(
-        height=320,
-        template='plotly_white',
-        margin=dict(l=48, r=24, t=48, b=40),
-        font=dict(family='Inter, system-ui, sans-serif', size=12),
-    )
-
-    # Revenue over time
-    by_date = list(
-        queryset.values('date')
-        .annotate(total=Sum('revenue'))
-        .order_by('date')
-    )
-    fig = go.Figure()
-    fig.add_trace(go.Scatter(
-        x=[row['date'] for row in by_date],
-        y=[float(row['total'] or 0) for row in by_date],
-        mode='lines',
-        name='Revenue',
-        line=dict(color='#6366f1', width=2.5),
-        fill='tozeroy',
-        fillcolor='rgba(99, 102, 241, 0.12)',
-        hovertemplate='<b>Date:</b> %{x}<br><b>Revenue:</b> $%{y:,.2f}<extra></extra>',
-    ))
-    fig.update_layout(
-        title='Revenue Trend',
-        xaxis_title='',
-        yaxis_title='Revenue ($)',
-        hovermode='x unified',
-        **layout_base,
-    )
-    figures['revenue_trend'] = fig
-
-    # Revenue by product (horizontal bars — denser)
-    by_product = list(
-        queryset.values('product')
-        .annotate(total=Sum('revenue'))
-        .order_by('total')
-    )
-    product_labels = [row['product'] for row in by_product]
-    product_totals = [float(row['total'] or 0) for row in by_product]
-
-    fig = go.Figure()
-    fig.add_trace(go.Bar(
-        y=product_labels,
-        x=product_totals,
-        orientation='h',
-        marker_color='#8b5cf6',
-        hovertemplate='<b>%{y}</b><br>Revenue: $%{x:,.2f}<extra></extra>',
-    ))
-    fig.update_layout(
-        title='Sales by Product',
-        xaxis_title='Revenue ($)',
-        yaxis_title='',
-        **layout_base,
-    )
-    figures['product_revenue'] = fig
-
-    fig = go.Figure()
-    fig.add_trace(go.Pie(
-        labels=product_labels,
-        values=product_totals,
-        hole=0.45,
-        hovertemplate='<b>%{label}</b><br>Revenue: $%{value:,.2f}<br>Share: %{percent}<extra></extra>',
-        textposition='inside',
-        textinfo='percent',
-        marker=dict(colors=['#6366f1', '#8b5cf6', '#a78bfa', '#c4b5fd', '#818cf8', '#4f46e5']),
-    ))
-    fig.update_layout(
-        title='Product Mix',
-        **layout_base,
-    )
-    figures['product_pie'] = fig
-
-    # Conversion rate by region
-    by_region_conv = list(
-        queryset.values('region')
-        .annotate(total_leads=Sum('leads'), total_conversions=Sum('conversions'))
-        .order_by('region')
-    )
-    region_labels = [row['region'] for row in by_region_conv]
-    conv_rates = []
-    for row in by_region_conv:
-        leads = float(row['total_leads'] or 0)
-        conversions = float(row['total_conversions'] or 0)
-        conv_rates.append((conversions / leads * 100) if leads > 0 else 0.0)
-
-    fig = go.Figure()
-    fig.add_trace(go.Bar(
-        x=region_labels,
-        y=conv_rates,
-        marker_color='#06b6d4',
-        hovertemplate='<b>%{x}</b><br>Conversion Rate: %{y:.2f}%<extra></extra>',
-    ))
-    fig.update_layout(
-        title='Conversion by Region',
-        xaxis_title='',
-        yaxis_title='Conversion Rate (%)',
-        **layout_base,
-    )
-    figures['region_conversion'] = fig
-
-    # Revenue by region
-    by_region_rev = list(
-        queryset.values('region')
-        .annotate(total=Sum('revenue'))
-        .order_by('total')
-    )
-    fig = go.Figure()
-    fig.add_trace(go.Bar(
-        y=[row['region'] for row in by_region_rev],
-        x=[float(row['total'] or 0) for row in by_region_rev],
-        orientation='h',
-        marker_color='#10b981',
-        hovertemplate='<b>%{y}</b><br>Revenue: $%{x:,.2f}<extra></extra>',
-    ))
-    fig.update_layout(
-        title='Regional Performance',
-        xaxis_title='Revenue ($)',
-        yaxis_title='',
-        **layout_base,
-    )
-    figures['region_pie'] = fig
-
-    # Leads vs conversions by product
-    by_product_funnel = list(
-        queryset.values('product')
-        .annotate(total_leads=Sum('leads'), total_conversions=Sum('conversions'))
-        .order_by('product')
-    )
-    funnel_labels = [row['product'] for row in by_product_funnel]
-    fig = go.Figure()
-    fig.add_trace(go.Bar(
-        name='Leads',
-        x=funnel_labels,
-        y=[float(row['total_leads'] or 0) for row in by_product_funnel],
-        marker_color='#6366f1',
-    ))
-    fig.add_trace(go.Bar(
-        name='Conversions',
-        x=funnel_labels,
-        y=[float(row['total_conversions'] or 0) for row in by_product_funnel],
-        marker_color='#10b981',
-    ))
-    fig.update_layout(
-        title='Leads vs Conversions',
-        xaxis_title='',
-        yaxis_title='Count',
-        barmode='group',
-        legend=dict(orientation='h', yanchor='bottom', y=1.02, x=0),
-        **layout_base,
-    )
-    figures['leads_conversions'] = fig
-
-    return figures
-
-
-def generate_plotly_charts(queryset):
-    """Build dashboard chart HTML from SQL aggregations (no full-table pandas load)."""
-    plot_kwargs = dict(full_html=False, include_plotlyjs=False)
-    return {
-        key: fig.to_html(**plot_kwargs)
-        for key, fig in build_plotly_figures(queryset).items()
-    }
 
 
 @login_required
@@ -721,53 +270,137 @@ def upload_csv(request):
         if form.is_valid():
             csv_file = request.FILES['file']
             mode = request.POST.get('import_mode', 'append')
+            if mode not in ('append', 'replace'):
+                messages.error(request, 'Invalid import mode.')
+                return redirect('upload_csv')
+            required_cols = ['date', 'product', 'region', 'revenue', 'leads', 'conversions']
+            chunk_size = 5000
+            max_import_rows = 200_000
             try:
-                df = pd.read_csv(csv_file)
+                # Peek columns from the first chunk without loading the whole file
+                peek = pd.read_csv(csv_file, nrows=5)
                 if hasattr(csv_file, 'seek'):
                     csv_file.seek(0)
-
-                required_cols = ['date', 'product', 'region', 'revenue', 'leads', 'conversions']
-                if not all(col in df.columns for col in required_cols):
+                if not all(col in peek.columns for col in required_cols):
                     messages.error(
                         request,
                         f'CSV must contain columns: {", ".join(required_cols)}',
                     )
                     return redirect('upload_csv')
 
-                records = []
+                imported = 0
                 skipped = 0
-                for row in df.itertuples(index=False):
-                    try:
-                        records.append(SalesData(
-                            uploaded_by=request.user,
-                            date=pd.to_datetime(row.date).date(),
-                            product=str(row.product),
-                            region=str(row.region),
-                            revenue=float(row.revenue),
-                            leads=int(row.leads),
-                            conversions=int(row.conversions),
-                        ))
-                    except Exception:
-                        skipped += 1
+                deleted = 0
+                user = request.user
 
                 with transaction.atomic():
-                    deleted = 0
                     if mode == 'replace':
-                        deleted, _ = SalesData.objects.filter(uploaded_by=request.user).delete()
+                        # Fast path: skip per-object cascade collection
+                        deleted = SalesData.objects.filter(uploaded_by=user)._raw_delete(
+                            using=SalesData.objects.db
+                        )
+
                     upload = CSVUpload.objects.create(
-                        user=request.user,
-                        file=csv_file,
+                        user=user,
+                        file=csv_file if settings.STORE_UPLOADS else '',
                         rows_imported=0,
                     )
-                    SalesData.objects.bulk_create(records, batch_size=1000)
-                    upload.rows_imported = len(records)
+                    source = upload.file.open('rb') if settings.STORE_UPLOADS else csv_file
+
+                    with source, pd.read_csv(source, chunksize=chunk_size) as reader:
+                        for chunk in reader:
+                            if imported >= max_import_rows:
+                                skipped += len(chunk)
+                                continue
+
+                            chunk = chunk[required_cols].copy()
+                            chunk['date'] = pd.to_datetime(chunk['date'], errors='coerce')
+                            chunk['revenue'] = pd.to_numeric(chunk['revenue'], errors='coerce')
+                            chunk['leads'] = pd.to_numeric(chunk['leads'], errors='coerce')
+                            chunk['conversions'] = pd.to_numeric(
+                                chunk['conversions'], errors='coerce'
+                            )
+                            chunk['product'] = (
+                                chunk['product'].astype(str).str.strip().str.slice(0, 200)
+                            )
+                            chunk['region'] = (
+                                chunk['region'].astype(str).str.strip().str.slice(0, 100)
+                            )
+
+                            before = len(chunk)
+                            chunk = chunk.dropna(
+                                subset=[
+                                    'date', 'product', 'region',
+                                    'revenue', 'leads', 'conversions',
+                                ]
+                            )
+                            # Reject negatives and conversions > leads before insert
+                            chunk = chunk[
+                                (chunk['revenue'] >= 0)
+                                & (chunk['leads'] >= 0)
+                                & (chunk['conversions'] >= 0)
+                                & (chunk['conversions'] <= chunk['leads'])
+                                & (chunk['product'] != '')
+                                & (chunk['product'] != 'nan')
+                                & (chunk['region'] != '')
+                                & (chunk['region'] != 'nan')
+                            ]
+                            skipped += before - len(chunk)
+                            if chunk.empty:
+                                continue
+
+                            remaining = max_import_rows - imported
+                            if len(chunk) > remaining:
+                                skipped += len(chunk) - remaining
+                                chunk = chunk.iloc[:remaining]
+
+                            chunk['date'] = chunk['date'].dt.date
+                            chunk['leads'] = chunk['leads'].astype(int)
+                            chunk['conversions'] = chunk['conversions'].astype(int)
+
+                            records = []
+                            for row in chunk.itertuples(index=False):
+                                try:
+                                    revenue = Decimal(str(row.revenue)).quantize(
+                                        Decimal('0.01')
+                                    )
+                                except (InvalidOperation, ValueError):
+                                    skipped += 1
+                                    continue
+                                if revenue >= Decimal('10') ** 13:
+                                    # max_digits=15, decimal_places=2 → 13 integer digits
+                                    skipped += 1
+                                    continue
+                                records.append(
+                                    SalesData(
+                                        uploaded_by=user,
+                                        date=row.date,
+                                        product=row.product,
+                                        region=row.region,
+                                        revenue=revenue,
+                                        leads=row.leads,
+                                        conversions=row.conversions,
+                                    )
+                                )
+                            if not records:
+                                continue
+                            SalesData.objects.bulk_create(records, batch_size=2000)
+                            imported += len(records)
+
+                    upload.rows_imported = imported
                     upload.save(update_fields=['rows_imported'])
 
-                msg = f'Successfully imported {len(records)} rows!'
+                invalidate_filter_choices(user.id)
+                cache.delete(f'ml_insights:{user.id}')
+
+                msg = f'Successfully imported {imported:,} rows!'
                 if mode == 'replace' and deleted:
-                    msg = f'Replaced existing data ({deleted} removed). Imported {len(records)} rows!'
+                    msg = (
+                        f'Replaced existing data ({deleted:,} removed). '
+                        f'Imported {imported:,} rows!'
+                    )
                 if skipped:
-                    msg += f' ({skipped} rows skipped due to invalid data.)'
+                    msg += f' ({skipped:,} rows skipped due to invalid data.)'
                 messages.success(request, msg)
                 return redirect('dashboard')
 
@@ -775,19 +408,30 @@ def upload_csv(request):
                 logger.exception('CSV upload failed')
                 messages.error(request, 'Could not import CSV. Check the file format and try again.')
                 return redirect('upload_csv')
+        else:
+            for error in form.errors.get('file', ['Choose a CSV file to upload.']):
+                messages.error(request, error)
     else:
         form = CSVUploadForm()
 
     return render(
         request,
         'analytics/upload.html',
-        {'form': form, 'existing_count': existing_count},
+        {
+            'form': form,
+            'existing_count': existing_count,
+            'max_upload_bytes': settings.MAX_UPLOAD_BYTES,
+            'max_upload_mb': f'{settings.MAX_UPLOAD_BYTES / 1_000_000:g}',
+        },
     )
 
 
 @login_required
+@gzip_page  # keeps large exports under the host's response size cap
 def export_report(request):
     sales_data, _, _ = build_sales_queryset(request.user, request.GET)
+    # Clear model Meta.ordering — exports do not need a full-table sort.
+    sales_data = sales_data.order_by()
 
     response = HttpResponse(content_type='text/csv')
     response['Content-Disposition'] = (
@@ -803,8 +447,8 @@ def export_report(request):
         conv_rate = (sale.conversions / sale.leads * 100) if sale.leads > 0 else 0
         writer.writerow([
             sale.date,
-            sale.product,
-            sale.region,
+            _csv_safe(sale.product),
+            _csv_safe(sale.region),
             float(sale.revenue),
             sale.leads,
             sale.conversions,
@@ -817,69 +461,60 @@ def export_report(request):
 @login_required
 def export_excel(request):
     sales_data, _, _ = build_sales_queryset(request.user, request.GET)
+    sales_data = sales_data.order_by()
 
-    def to_float(value):
-        if value is None:
-            return 0.0
-        return float(value)
-
-    wb = Workbook()
-    ws = wb.active
-    ws.title = "Sales Report"
-
-    headers = ['Date', 'Product', 'Region', 'Revenue', 'Leads', 'Conversions', 'Conversion Rate']
-    ws.append(headers)
-
+    # write_only streams rows to disk instead of keeping every cell in memory.
+    wb = Workbook(write_only=True)
     header_fill = PatternFill(start_color="366092", end_color="366092", fill_type="solid")
     header_font = Font(bold=True, color="FFFFFF")
 
-    for cell in ws[1]:
-        cell.fill = header_fill
-        cell.font = header_font
-        cell.alignment = Alignment(horizontal='center')
+    def header_row(sheet, labels):
+        cells = []
+        for label in labels:
+            cell = WriteOnlyCell(sheet, value=label)
+            cell.fill = header_fill
+            cell.font = header_font
+            cell.alignment = Alignment(horizontal='center')
+            cells.append(cell)
+        return cells
+
+    # Column widths must be set before the first row in write_only mode.
+    ws = wb.create_sheet("Sales Report")
+    for letter, width in zip('ABCDEFG', (12, 32, 24, 16, 12, 14, 17)):
+        ws.column_dimensions[letter].width = width
+    ws.append(header_row(
+        ws, ['Date', 'Product', 'Region', 'Revenue', 'Leads', 'Conversions', 'Conversion Rate']
+    ))
+
+    total_revenue = 0.0
+    total_leads = 0
+    total_conversions = 0
 
     for sale in sales_data.iterator(chunk_size=2000):
         conv_rate = (sale.conversions / sale.leads * 100) if sale.leads > 0 else 0
+        revenue = float(sale.revenue)
+        total_revenue += revenue
+        total_leads += sale.leads
+        total_conversions += sale.conversions
         ws.append([
             sale.date.strftime('%Y-%m-%d'),
-            sale.product,
-            sale.region,
-            to_float(sale.revenue),
+            _csv_safe(sale.product),
+            _csv_safe(sale.region),
+            revenue,
             sale.leads,
             sale.conversions,
             f"{conv_rate:.2f}%",
         ])
 
-    for column in ws.columns:
-        max_length = 0
-        column_letter = column[0].column_letter
-        for cell in column:
-            try:
-                if len(str(cell.value)) > max_length:
-                    max_length = len(str(cell.value))
-            except Exception:
-                pass
-        ws.column_dimensions[column_letter].width = max_length + 2
-
-    ws2 = wb.create_sheet("Summary")
-    ws2['A1'] = "Metric"
-    ws2['B1'] = "Value"
-    ws2['A1'].font = header_font
-    ws2['B1'].font = header_font
-
-    total_revenue = to_float(sales_data.aggregate(Sum('revenue'))['revenue__sum'] or 0)
-    total_leads = to_float(sales_data.aggregate(Sum('leads'))['leads__sum'] or 0)
-    total_conversions = to_float(sales_data.aggregate(Sum('conversions'))['conversions__sum'] or 0)
     conversion_rate = (total_conversions / total_leads * 100) if total_leads > 0 else 0
-
-    ws2['A2'] = "Total Revenue"
-    ws2['B2'] = total_revenue
-    ws2['A3'] = "Total Leads"
-    ws2['B3'] = total_leads
-    ws2['A4'] = "Total Conversions"
-    ws2['B4'] = total_conversions
-    ws2['A5'] = "Conversion Rate"
-    ws2['B5'] = f"{conversion_rate:.2f}%"
+    ws2 = wb.create_sheet("Summary")
+    ws2.column_dimensions['A'].width = 20
+    ws2.column_dimensions['B'].width = 20
+    ws2.append(header_row(ws2, ['Metric', 'Value']))
+    ws2.append(['Total Revenue', total_revenue])
+    ws2.append(['Total Leads', total_leads])
+    ws2.append(['Total Conversions', total_conversions])
+    ws2.append(['Conversion Rate', f"{conversion_rate:.2f}%"])
 
     response = HttpResponse(
         content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
@@ -897,7 +532,7 @@ def export_pdf(request):
     """Download a multi-page PDF report with KPIs, insights, rankings, and charts."""
     from django.utils import timezone
 
-    from .pdf_report import build_report_payload, build_sales_pdf, figure_to_png
+    from .pdf_report import build_report_payload, build_sales_pdf
 
     sales_data, comparison_data, filter_form = build_sales_queryset(request.user, request.GET)
     comparison_active = bool(comparison_data and comparison_data.exists())
@@ -922,16 +557,8 @@ def export_pdf(request):
 
     payload = build_report_payload(sales_data, comparison_data, filter_meta)
 
-    chart_images = {}
-    if sales_data.exists():
-        for key, fig in build_plotly_figures(sales_data).items():
-            png = figure_to_png(fig)
-            if png:
-                chart_images[key] = png
-
     pdf_bytes = build_sales_pdf(
         payload,
-        chart_images,
         generated_at=timezone.now(),
         username=request.user.username,
     )
@@ -957,9 +584,14 @@ def delete_data(request):
         delete_type = request.POST.get('delete_type')
 
         if delete_type == 'all':
-            count = SalesData.objects.filter(uploaded_by=request.user).count()
-            SalesData.objects.filter(uploaded_by=request.user).delete()
-            _cleanup_user_uploads(request.user)
+            with transaction.atomic():
+                count = SalesData.objects.filter(uploaded_by=request.user).count()
+                SalesData.objects.filter(uploaded_by=request.user)._raw_delete(
+                    using=SalesData.objects.db
+                )
+                _cleanup_user_uploads(request.user)
+            invalidate_filter_choices(request.user.id)
+            cache.delete(f'ml_insights:{request.user.id}')
             messages.success(request, f'Deleted all {count} records!')
         elif delete_type == 'filtered':
             if not has_active_filters(request.POST):
@@ -973,11 +605,14 @@ def delete_data(request):
             if not filter_form.is_valid():
                 messages.error(request, 'Invalid filter values. Pick a product/region from the list.')
                 return redirect('delete_data')
-            count = sales_data.count()
-            if count == 0:
-                messages.warning(request, 'No records matched those filters.')
-                return redirect('delete_data')
-            sales_data.delete()
+            with transaction.atomic():
+                count = sales_data.count()
+                if count == 0:
+                    messages.warning(request, 'No records matched those filters.')
+                    return redirect('delete_data')
+                sales_data._raw_delete(using=SalesData.objects.db)
+            invalidate_filter_choices(request.user.id)
+            cache.delete(f'ml_insights:{request.user.id}')
             messages.success(request, f'Deleted {count} filtered records!')
 
         return redirect('dashboard')
@@ -994,7 +629,12 @@ def delete_data(request):
 
 @login_required
 def ml_dashboard(request):
-    sales_data = SalesData.objects.filter(uploaded_by=request.user)
+    sales_data = SalesData.objects.filter(uploaded_by=request.user).order_by()
+    cache_key = f'ml_insights:{request.user.id}'
+    cached = cache.get(cache_key)
+    if cached is not None:
+        return render(request, 'analytics/ml_dashboard.html', {'ml_insights': cached})
+
     unique_days = sales_data.values('date').distinct().count()
 
     ml_insights = {
@@ -1023,6 +663,7 @@ def ml_dashboard(request):
         ml_insights['anomalies'] = detect_anomalies(sales_data)[:5]
         ml_insights['products'] = get_product_performance(sales_data)
 
+    cache.set(cache_key, ml_insights, 300)
     return render(request, 'analytics/ml_dashboard.html', {'ml_insights': ml_insights})
 
 
@@ -1051,6 +692,10 @@ def chat_query(request):
 
     try:
         body = json.loads(request.body)
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return JsonResponse({'error': 'Invalid JSON body.'}, status=400)
+
+    try:
         question = (body.get('question') or '').strip()
 
         if not question:

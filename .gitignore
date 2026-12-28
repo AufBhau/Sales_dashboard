@@ -32,3 +32,10 @@ Thumbs.db
 .coverage
 htmlcov/
 .pytest_cache/
+
+# Large local-only media
+course_videos/
+*.mp4
+
+# Vercel
+.vercel/

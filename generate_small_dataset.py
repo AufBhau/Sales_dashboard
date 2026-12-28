@@ -59,4 +59,4 @@ with open(filename, 'w', newline='') as csvfile:
 
 print(f"✅ Generated {len(data)} records!")
 print(f"📁 Saved to: {filename}")
-print(f"📅 Date range: Last 30 days")
+print("📅 Date range: Last 30 days")

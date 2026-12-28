@@ -1,14 +1,13 @@
 """Generate a downloadable sales PDF report with KPIs, insights, and charts."""
+from html import escape
 from io import BytesIO
 
-from django.db.models import Sum
 from reportlab.lib import colors
 from reportlab.lib.enums import TA_CENTER, TA_LEFT
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import inch, mm
 from reportlab.platypus import (
-    Image,
     KeepTogether,
     PageBreak,
     Paragraph,
@@ -18,7 +17,16 @@ from reportlab.platypus import (
     TableStyle,
 )
 
+from .dashboard_data import (
+    build_comp_metrics,
+    build_rankings,
+    calculate_insights_from_aggs,
+    fetch_comparison_totals,
+    fetch_sales_aggregates,
+)
 from .format_utils import compact_number
+from .pdf_charts import build_pdf_charts, fit_text
+from .query_utils import today
 
 
 PRIMARY = colors.HexColor('#4f46e5')
@@ -31,103 +39,47 @@ WARNING = colors.HexColor('#d97706')
 DANGER = colors.HexColor('#dc2626')
 
 
-def _to_float(value):
-    if value is None:
-        return 0.0
-    return float(value)
-
-
 def build_report_payload(sales_data, comparison_data=None, filter_meta=None):
     """Assemble KPIs, rankings, insights, and narrative copy for the PDF."""
-    total_revenue = _to_float(sales_data.aggregate(Sum('revenue'))['revenue__sum'] or 0)
-    total_leads = _to_float(sales_data.aggregate(Sum('leads'))['leads__sum'] or 0)
-    total_conversions = _to_float(
-        sales_data.aggregate(Sum('conversions'))['conversions__sum'] or 0
-    )
-    conversion_rate = (total_conversions / total_leads * 100) if total_leads > 0 else 0.0
+    aggs = fetch_sales_aggregates(sales_data)
+    comparison = fetch_comparison_totals(comparison_data) if comparison_data is not None else None
+    comparison_active = comparison is not None
+    comp_metrics = build_comp_metrics(aggs, comparison) if comparison_active else None
 
-    comparison_active = bool(comparison_data and comparison_data.exists())
-    comp_metrics = None
-    if comparison_active:
-        comp_revenue = _to_float(comparison_data.aggregate(Sum('revenue'))['revenue__sum'] or 0)
-        comp_leads = _to_float(comparison_data.aggregate(Sum('leads'))['leads__sum'] or 0)
-        comp_conversions = _to_float(
-            comparison_data.aggregate(Sum('conversions'))['conversions__sum'] or 0
-        )
-        comp_conv_rate = (comp_conversions / comp_leads * 100) if comp_leads > 0 else 0.0
-        comp_metrics = {
-            'revenue': comp_revenue,
-            'leads': comp_leads,
-            'conversions': comp_conversions,
-            'conversion_rate': comp_conv_rate,
-            'revenue_change': (
-                ((total_revenue - comp_revenue) / comp_revenue * 100) if comp_revenue > 0 else 0
-            ),
-            'leads_change': (
-                ((total_leads - comp_leads) / comp_leads * 100) if comp_leads > 0 else 0
-            ),
-            'conversions_change': (
-                ((total_conversions - comp_conversions) / comp_conversions * 100)
-                if comp_conversions > 0
-                else 0
-            ),
-            'conv_rate_change': conversion_rate - comp_conv_rate,
-        }
+    ranked_products, ranked_regions = build_rankings(aggs)
+    top_products = [
+        {'name': r['product'], 'total': r['total'], 'share': r['share']}
+        for r in ranked_products
+    ]
+    top_regions = [
+        {'name': r['region'], 'total': r['total'], 'share': r['share']}
+        for r in ranked_regions
+    ]
 
-    top_products_qs = list(
-        sales_data.values('product').annotate(total=Sum('revenue')).order_by('-total')[:5]
-    )
-    top_regions_qs = list(
-        sales_data.values('region').annotate(total=Sum('revenue')).order_by('-total')[:5]
-    )
-
-    top_products = []
-    for row in top_products_qs:
-        total = _to_float(row['total'])
-        top_products.append({
-            'name': row['product'],
-            'total': total,
-            'share': (total / total_revenue * 100) if total_revenue else 0,
-        })
-
-    top_regions = []
-    for row in top_regions_qs:
-        total = _to_float(row['total'])
-        top_regions.append({
-            'name': row['region'],
-            'total': total,
-            'share': (total / total_revenue * 100) if total_revenue else 0,
-        })
-
-    # Late import avoids circular dependency with views.export_pdf
-    from .views import calculate_insights
-
-    insights = calculate_insights(sales_data, comparison_data)
-    chart_notes = _chart_explanations(sales_data, total_revenue, total_leads, total_conversions)
-
-    earliest = sales_data.order_by('date').first()
-    latest = sales_data.order_by('-date').first()
+    insights = calculate_insights_from_aggs(aggs, comparison, today=today())
+    chart_notes = _chart_explanations_from_aggs(aggs)
 
     return {
         'filter_meta': filter_meta or {},
-        'row_count': sales_data.count(),
-        'date_start': earliest.date if earliest else None,
-        'date_end': latest.date if latest else None,
-        'total_revenue': total_revenue,
-        'total_leads': total_leads,
-        'total_conversions': total_conversions,
-        'conversion_rate': conversion_rate,
+        'row_count': aggs['n'],
+        'date_start': aggs['min_date'],
+        'date_end': aggs['max_date'],
+        'total_revenue': aggs['revenue'],
+        'total_leads': aggs['leads'],
+        'total_conversions': aggs['conversions'],
+        'conversion_rate': aggs['conversion_rate'],
         'comparison_active': comparison_active,
         'comp_metrics': comp_metrics,
         'top_products': top_products,
         'top_regions': top_regions,
         'insights': insights,
         'chart_notes': chart_notes,
+        'aggs': aggs,
         'executive_summary': _executive_summary(
-            total_revenue,
-            total_leads,
-            total_conversions,
-            conversion_rate,
+            aggs['revenue'],
+            aggs['leads'],
+            aggs['conversions'],
+            aggs['conversion_rate'],
             comp_metrics,
             top_products,
             top_regions,
@@ -180,40 +132,41 @@ def _executive_summary(
     return ' '.join(parts)
 
 
-def _chart_explanations(queryset, total_revenue, total_leads, total_conversions):
+def _chart_explanations_from_aggs(aggs):
     notes = {}
-    if not queryset.exists():
+    if aggs.get('empty'):
         return notes
 
-    by_date = list(
-        queryset.values('date').annotate(total=Sum('revenue')).order_by('date')
-    )
+    total_revenue = aggs['revenue']
+    total_leads = aggs['leads']
+    total_conversions = aggs['conversions']
+    by_date = aggs['by_date']
+    by_product = aggs['by_product']
+    by_region = aggs['by_region']
+
     if len(by_date) >= 2:
-        first = _to_float(by_date[0]['total'])
-        last = _to_float(by_date[-1]['total'])
-        peak = max(by_date, key=lambda r: _to_float(r['total']))
+        first = by_date[0]['revenue']
+        last = by_date[-1]['revenue']
+        peak = max(by_date, key=lambda r: r['revenue'])
         change = ((last - first) / first * 100) if first else 0
         notes['revenue_trend'] = (
             f"Revenue moved from {compact_number(first, currency=True)} at the start of the "
             f"range to {compact_number(last, currency=True)} at the end "
             f"({change:+.1f}%). Peak day was {peak['date']} at "
-            f"{compact_number(peak['total'], currency=True)}."
+            f"{compact_number(peak['revenue'], currency=True)}."
         )
     elif by_date:
         notes['revenue_trend'] = (
-            f"Single-day snapshot: {compact_number(by_date[0]['total'], currency=True)} on "
+            f"Single-day snapshot: {compact_number(by_date[0]['revenue'], currency=True)} on "
             f"{by_date[0]['date']}."
         )
 
-    by_product = list(
-        queryset.values('product').annotate(total=Sum('revenue')).order_by('-total')
-    )
     if by_product:
         top = by_product[0]
-        share = (_to_float(top['total']) / total_revenue * 100) if total_revenue else 0
+        share = (top['revenue'] / total_revenue * 100) if total_revenue else 0
         notes['product_revenue'] = (
             f"{top['product']} leads product sales with "
-            f"{compact_number(top['total'], currency=True)} ({share:.1f}% of total). "
+            f"{compact_number(top['revenue'], currency=True)} ({share:.1f}% of total). "
             f"{len(by_product)} products appear in this filtered view."
         )
         notes['product_pie'] = (
@@ -221,58 +174,35 @@ def _chart_explanations(queryset, total_revenue, total_leads, total_conversions)
             f"({share:.1f}% share). Use this view to spot over-reliance on a single SKU."
         )
 
-    by_region = list(
-        queryset.values('region').annotate(total=Sum('revenue')).order_by('-total')
-    )
     if by_region:
         top = by_region[0]
-        share = (_to_float(top['total']) / total_revenue * 100) if total_revenue else 0
+        share = (top['revenue'] / total_revenue * 100) if total_revenue else 0
         notes['region_pie'] = (
             f"{top['region']} contributes the most revenue "
-            f"({compact_number(top['total'], currency=True)}, {share:.1f}% share)."
+            f"({compact_number(top['revenue'], currency=True)}, {share:.1f}% share)."
         )
-
-    by_region_conv = list(
-        queryset.values('region').annotate(
-            total_leads=Sum('leads'),
-            total_conversions=Sum('conversions'),
-        )
-    )
-    if by_region_conv:
         best = None
         best_rate = -1.0
-        for row in by_region_conv:
-            leads = _to_float(row['total_leads'])
-            conv = _to_float(row['total_conversions'])
-            rate = (conv / leads * 100) if leads else 0.0
+        for row in by_region:
+            rate = (row['conversions'] / row['leads'] * 100) if row['leads'] else 0.0
             if rate > best_rate:
                 best_rate = rate
                 best = row
         if best:
             notes['region_conversion'] = (
                 f"{best['region']} has the strongest conversion rate at {best_rate:.1f}% "
-                f"({compact_number(best['total_conversions'])} conversions from "
-                f"{compact_number(best['total_leads'])} leads)."
+                f"({compact_number(best['conversions'])} conversions from "
+                f"{compact_number(best['leads'])} leads)."
             )
 
-    by_funnel = list(
-        queryset.values('product').annotate(
-            total_leads=Sum('leads'),
-            total_conversions=Sum('conversions'),
-        )
-    )
-    if by_funnel and total_leads:
+    if by_product and total_leads:
         overall = (total_conversions / total_leads * 100) if total_leads else 0
         best = max(
-            by_funnel,
-            key=lambda r: (
-                (_to_float(r['total_conversions']) / _to_float(r['total_leads']) * 100)
-                if _to_float(r['total_leads'])
-                else 0
-            ),
+            by_product,
+            key=lambda r: (r['conversions'] / r['leads'] * 100) if r['leads'] else 0,
         )
-        bl = _to_float(best['total_leads'])
-        bc = _to_float(best['total_conversions'])
+        bl = best['leads']
+        bc = best['conversions']
         br = (bc / bl * 100) if bl else 0
         notes['leads_conversions'] = (
             f"Overall conversion is {overall:.1f}%. {best['product']} converts best among "
@@ -280,14 +210,6 @@ def _chart_explanations(queryset, total_revenue, total_leads, total_conversions)
         )
 
     return notes
-
-
-def figure_to_png(fig, width=720, height=340):
-    """Render a Plotly figure to PNG bytes. Returns None if rendering fails."""
-    try:
-        return fig.to_image(format='png', width=width, height=height, scale=2)
-    except Exception:
-        return None
 
 
 def _styles():
@@ -418,12 +340,8 @@ def _kpi_delta_para(change, styles, points=False):
     return Paragraph(text, styles['kpi_delta'])
 
 
-def build_sales_pdf(payload, chart_images, generated_at, username):
-    """
-    Build PDF bytes.
-
-    chart_images: dict key -> PNG bytes (or None)
-    """
+def build_sales_pdf(payload, generated_at, username):
+    """Build the report and return it as PDF bytes."""
     buffer = BytesIO()
     styles = _styles()
     doc = SimpleDocTemplate(
@@ -447,15 +365,15 @@ def build_sales_pdf(payload, chart_images, generated_at, username):
     story.append(Paragraph('SalesDash Analytics Report', styles['title']))
     story.append(
         Paragraph(
-            f"Prepared for {username} · Generated {generated_at.strftime('%Y-%m-%d %H:%M')} · "
+            f"Prepared for {escape(username)} · Generated {generated_at.strftime('%Y-%m-%d %H:%M')} · "
             f"{payload['row_count']:,} rows",
             styles['subtitle'],
         )
     )
-    story.append(Paragraph(filter_line, styles['caption']))
+    story.append(Paragraph(escape(filter_line), styles['caption']))
 
     story.append(Paragraph('Executive overview', styles['h2']))
-    story.append(Paragraph(payload['executive_summary'], styles['body']))
+    story.append(Paragraph(escape(payload['executive_summary']), styles['body']))
 
     # KPI table
     cm = payload.get('comp_metrics')
@@ -505,8 +423,8 @@ def build_sales_pdf(payload, chart_images, generated_at, username):
             if isinstance(delta, (int, float)):
                 delta_txt = f" ({delta:+.1f}% vs previous)"
             block = [
-                Paragraph(f"<b>{title}:</b> {headline}{delta_txt}", styles['small']),
-                Paragraph(detail, styles['caption']),
+                Paragraph(f"<b>{escape(title)}:</b> {escape(str(headline))}{delta_txt}", styles['small']),
+                Paragraph(escape(detail), styles['caption']),
             ]
             story.append(KeepTogether(block))
 
@@ -515,7 +433,7 @@ def build_sales_pdf(payload, chart_images, generated_at, username):
     prod_rows = [['Product', 'Revenue', 'Share']]
     for row in payload.get('top_products') or []:
         prod_rows.append([
-            row['name'],
+            fit_text(row['name'], 1.35 * inch, 8.5),
             compact_number(row['total'], currency=True),
             f"{row['share']:.1f}%",
         ])
@@ -525,7 +443,7 @@ def build_sales_pdf(payload, chart_images, generated_at, username):
     reg_rows = [['Region', 'Revenue', 'Share']]
     for row in payload.get('top_regions') or []:
         reg_rows.append([
-            row['name'],
+            fit_text(row['name'], 1.35 * inch, 8.5),
             compact_number(row['total'], currency=True),
             f"{row['share']:.1f}%",
         ])
@@ -570,18 +488,18 @@ def build_sales_pdf(payload, chart_images, generated_at, username):
         ('leads_conversions', 'Leads vs conversions'),
     ]
     notes = payload.get('chart_notes') or {}
+    charts = build_pdf_charts(payload['aggs'])
     chart_blocks = []
     for key, title in chart_order:
-        png = (chart_images or {}).get(key)
-        if not png:
+        chart = charts.get(key)
+        if chart is None:
             continue
-        img = Image(BytesIO(png), width=6.6 * inch, height=3.1 * inch)
         note = notes.get(key) or f'{title} for the selected filters.'
         chart_blocks.append(
             KeepTogether([
                 Paragraph(title, styles['h2']),
-                img,
-                Paragraph(note, styles['caption']),
+                chart,
+                Paragraph(escape(note), styles['caption']),
             ])
         )
 
