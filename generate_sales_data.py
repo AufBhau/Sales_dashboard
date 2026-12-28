@@ -1,6 +1,5 @@
 import csv
 import random
-import math
 from datetime import datetime, timedelta
 
 # Configuration

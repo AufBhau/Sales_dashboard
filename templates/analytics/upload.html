@@ -484,7 +484,7 @@
                     </li>
                     <li>
                         <i class="fas fa-check-circle"></i>
-                        <span>Maximum file size: 10 MB</span>
+                        <span>Maximum file size: {{ max_upload_mb }} MB</span>
                     </li>
                 </ul>
             </div>
@@ -637,7 +637,15 @@
         });
 
         // Handle file
+        const maxUploadBytes = {{ max_upload_bytes|stringformat:"d" }};
         function handleFile(file) {
+            if (file && file.size > maxUploadBytes) {
+                alert('That file is too large. The maximum is {{ max_upload_mb }} MB.');
+                fileInput.value = '';
+                selectedFile.classList.remove('active');
+                uploadBtn.disabled = true;
+                return;
+            }
             if (file) {
                 fileName.textContent = file.name;
                 fileSize.textContent = formatFileSize(file.size);

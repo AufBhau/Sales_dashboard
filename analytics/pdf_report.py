@@ -1,4 +1,5 @@
 """Generate a downloadable sales PDF report with KPIs, insights, and charts."""
+from html import escape
 from io import BytesIO
 
 from reportlab.lib import colors
@@ -7,7 +8,6 @@ from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import inch, mm
 from reportlab.platypus import (
-    Image,
     KeepTogether,
     PageBreak,
     Paragraph,
@@ -25,6 +25,7 @@ from .dashboard_data import (
     fetch_sales_aggregates,
 )
 from .format_utils import compact_number
+from .pdf_charts import build_pdf_charts, fit_text
 from .query_utils import today
 
 
@@ -211,14 +212,6 @@ def _chart_explanations_from_aggs(aggs):
     return notes
 
 
-def figure_to_png(fig, width=720, height=340):
-    """Render a Plotly figure to PNG bytes. Returns None if rendering fails."""
-    try:
-        return fig.to_image(format='png', width=width, height=height, scale=2)
-    except Exception:
-        return None
-
-
 def _styles():
     base = getSampleStyleSheet()
     styles = {
@@ -347,12 +340,8 @@ def _kpi_delta_para(change, styles, points=False):
     return Paragraph(text, styles['kpi_delta'])
 
 
-def build_sales_pdf(payload, chart_images, generated_at, username):
-    """
-    Build PDF bytes.
-
-    chart_images: dict key -> PNG bytes (or None)
-    """
+def build_sales_pdf(payload, generated_at, username):
+    """Build the report and return it as PDF bytes."""
     buffer = BytesIO()
     styles = _styles()
     doc = SimpleDocTemplate(
@@ -376,15 +365,15 @@ def build_sales_pdf(payload, chart_images, generated_at, username):
     story.append(Paragraph('SalesDash Analytics Report', styles['title']))
     story.append(
         Paragraph(
-            f"Prepared for {username} · Generated {generated_at.strftime('%Y-%m-%d %H:%M')} · "
+            f"Prepared for {escape(username)} · Generated {generated_at.strftime('%Y-%m-%d %H:%M')} · "
             f"{payload['row_count']:,} rows",
             styles['subtitle'],
         )
     )
-    story.append(Paragraph(filter_line, styles['caption']))
+    story.append(Paragraph(escape(filter_line), styles['caption']))
 
     story.append(Paragraph('Executive overview', styles['h2']))
-    story.append(Paragraph(payload['executive_summary'], styles['body']))
+    story.append(Paragraph(escape(payload['executive_summary']), styles['body']))
 
     # KPI table
     cm = payload.get('comp_metrics')
@@ -434,8 +423,8 @@ def build_sales_pdf(payload, chart_images, generated_at, username):
             if isinstance(delta, (int, float)):
                 delta_txt = f" ({delta:+.1f}% vs previous)"
             block = [
-                Paragraph(f"<b>{title}:</b> {headline}{delta_txt}", styles['small']),
-                Paragraph(detail, styles['caption']),
+                Paragraph(f"<b>{escape(title)}:</b> {escape(str(headline))}{delta_txt}", styles['small']),
+                Paragraph(escape(detail), styles['caption']),
             ]
             story.append(KeepTogether(block))
 
@@ -444,7 +433,7 @@ def build_sales_pdf(payload, chart_images, generated_at, username):
     prod_rows = [['Product', 'Revenue', 'Share']]
     for row in payload.get('top_products') or []:
         prod_rows.append([
-            row['name'],
+            fit_text(row['name'], 1.35 * inch, 8.5),
             compact_number(row['total'], currency=True),
             f"{row['share']:.1f}%",
         ])
@@ -454,7 +443,7 @@ def build_sales_pdf(payload, chart_images, generated_at, username):
     reg_rows = [['Region', 'Revenue', 'Share']]
     for row in payload.get('top_regions') or []:
         reg_rows.append([
-            row['name'],
+            fit_text(row['name'], 1.35 * inch, 8.5),
             compact_number(row['total'], currency=True),
             f"{row['share']:.1f}%",
         ])
@@ -499,18 +488,18 @@ def build_sales_pdf(payload, chart_images, generated_at, username):
         ('leads_conversions', 'Leads vs conversions'),
     ]
     notes = payload.get('chart_notes') or {}
+    charts = build_pdf_charts(payload['aggs'])
     chart_blocks = []
     for key, title in chart_order:
-        png = (chart_images or {}).get(key)
-        if not png:
+        chart = charts.get(key)
+        if chart is None:
             continue
-        img = Image(BytesIO(png), width=6.6 * inch, height=3.1 * inch)
         note = notes.get(key) or f'{title} for the selected filters.'
         chart_blocks.append(
             KeepTogether([
                 Paragraph(title, styles['h2']),
-                img,
-                Paragraph(note, styles['caption']),
+                chart,
+                Paragraph(escape(note), styles['caption']),
             ])
         )
 

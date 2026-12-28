@@ -1,3 +1,8 @@
+import logging
+
+# Prophet logs an error when Plotly is absent; we never use its plotting helpers.
+logging.getLogger('prophet.plot').setLevel(logging.CRITICAL)
+
 try:
     from prophet import Prophet
 except ImportError:
@@ -5,7 +10,6 @@ except ImportError:
 
 import pandas as pd
 from datetime import timedelta
-import logging
 from django.db.models import Sum
 
 logger = logging.getLogger(__name__)

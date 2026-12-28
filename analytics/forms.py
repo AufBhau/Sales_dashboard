@@ -1,4 +1,5 @@
 from django import forms
+from django.conf import settings
 from django.core.cache import cache
 
 from .models import CSVUpload, SalesData
@@ -23,8 +24,9 @@ class CSVUploadForm(forms.ModelForm):
         if not file.name.lower().endswith('.csv'):
             raise forms.ValidationError("Only CSV files are allowed.")
 
-        if file.size > 10 * 1024 * 1024:
-            raise forms.ValidationError("File too large (max 10MB).")
+        if file.size > settings.MAX_UPLOAD_BYTES:
+            limit = settings.MAX_UPLOAD_BYTES / 1_000_000
+            raise forms.ValidationError(f"File too large (max {limit:g} MB).")
 
         return file
 

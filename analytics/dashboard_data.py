@@ -230,7 +230,6 @@ def calculate_insights_from_aggs(aggs, comparison=None, today=None):
 
     current_revenue = aggs['revenue']
     current_leads = aggs['leads']
-    current_conversions = aggs['conversions']
     current_conv_rate = aggs['conversion_rate']
     products = aggs['by_product']
     regions = aggs['by_region']
@@ -816,16 +815,3 @@ def build_chart_payloads(aggs):
             },
         },
     }
-
-
-def build_plotly_figures_from_aggs(aggs):
-    """Plotly Figure objects for PDF export (from the same aggregates)."""
-    import plotly.graph_objects as go
-
-    payloads = build_chart_payloads(aggs)
-    figures = {}
-    for key, spec in payloads.items():
-        fig = go.Figure(data=spec['data'], layout=spec['layout'])
-        fig.update_layout(template='plotly_white')
-        figures[key] = fig
-    return figures

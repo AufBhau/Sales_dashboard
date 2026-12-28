@@ -1,3 +1,4 @@
+from django.conf import settings
 from django.shortcuts import render, redirect
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth import login, authenticate, logout
@@ -7,11 +8,11 @@ from django.contrib import messages
 from django.http import HttpResponse, JsonResponse
 from django.contrib.auth.models import User
 from django.db import IntegrityError, transaction
-from django.db.models import Sum
 from django.core.cache import cache
 from django.views.decorators.http import require_POST
 from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import ensure_csrf_cookie
+from django.views.decorators.gzip import gzip_page
 from django.middleware.csrf import get_token
 from .models import SalesData, CSVUpload
 from .forms import CSVUploadForm, FilterForm, invalidate_filter_choices
@@ -19,7 +20,6 @@ from .query_utils import build_sales_queryset, has_active_filters, today
 from .dashboard_data import (
     build_chart_payloads,
     build_comp_metrics,
-    build_plotly_figures_from_aggs,
     build_rankings,
     build_sparklines,
     calculate_insights_from_aggs,
@@ -31,7 +31,10 @@ from datetime import datetime
 from decimal import Decimal, InvalidOperation
 import csv
 import logging
+import math
+import time
 from openpyxl import Workbook
+from openpyxl.cell import WriteOnlyCell
 from openpyxl.styles import Font, PatternFill, Alignment
 import json
 
@@ -60,9 +63,7 @@ def csrf_failure(request, reason=""):
     """Shown instead of the default CSRF 403 — usually stale/blocked browser cookies."""
     import html
 
-    from django.conf import settings as dj_settings
-
-    if dj_settings.DEBUG:
+    if settings.DEBUG:
         safe_reason = html.escape(str(reason))
         body = (
             "<h1>CSRF failed (403)</h1>"
@@ -80,18 +81,19 @@ def csrf_failure(request, reason=""):
     return HttpResponse('CSRF verification failed. Request aborted.', status=403)
 
 
+def _client_ip(request):
+    """Visitor IP. Behind a host's proxy REMOTE_ADDR is the proxy, shared by everyone."""
+    header = settings.CLIENT_IP_HEADER
+    return (header and request.META.get(header)) or request.META.get('REMOTE_ADDR', 'unknown')
+
+
 def _rate_limit(key, limit, window_seconds):
-    """Simple cache-based rate limit. Returns True if allowed."""
-    count = cache.get(key, 0)
+    """Fixed-window rate limit held in the shared cache. Returns True if allowed."""
+    now = time.time()
+    count, resets_at = cache.get(key) or (0, now + window_seconds)
     if count >= limit:
         return False
-    if count == 0:
-        cache.set(key, 1, window_seconds)
-    else:
-        try:
-            cache.incr(key)
-        except ValueError:
-            cache.set(key, count + 1, window_seconds)
+    cache.set(key, (count + 1, resets_at), max(1, math.ceil(resets_at - now)))
     return True
 
 
@@ -106,7 +108,7 @@ def login_view(request):
     if request.user.is_authenticated:
         return redirect('dashboard')
     if request.method == 'POST':
-        ip = request.META.get('REMOTE_ADDR', 'unknown')
+        ip = _client_ip(request)
         if not _rate_limit(f'login:{ip}', limit=20, window_seconds=300):
             messages.error(request, 'Too many login attempts. Please try again later.')
             return render(request, 'analytics/login.html')
@@ -128,7 +130,7 @@ def signup_view(request):
     if request.user.is_authenticated:
         return redirect('dashboard')
     if request.method == 'POST':
-        ip = request.META.get('REMOTE_ADDR', 'unknown')
+        ip = _client_ip(request)
         if not _rate_limit(f'signup:{ip}', limit=5, window_seconds=3600):
             messages.error(request, 'Too many signup attempts. Please try again later.')
             return render(request, 'analytics/signup.html')
@@ -180,13 +182,6 @@ def signup_view(request):
 def logout_view(request):
     logout(request)
     return redirect('login')
-
-
-def calculate_insights(current_data, comparison_data=None):
-    """Compatibility wrapper for PDF / callers that still pass querysets."""
-    aggs = fetch_sales_aggregates(current_data)
-    comparison = fetch_comparison_totals(comparison_data) if comparison_data is not None else None
-    return calculate_insights_from_aggs(aggs, comparison, today=today())
 
 
 @login_required
@@ -266,11 +261,6 @@ def dashboard(request):
     return render(request, 'analytics/dashboard.html', context)
 
 
-def build_plotly_figures(queryset):
-    """Build Plotly figures for PDF export from consolidated aggregates."""
-    return build_plotly_figures_from_aggs(fetch_sales_aggregates(queryset))
-
-
 @login_required
 def upload_csv(request):
     existing_count = SalesData.objects.filter(uploaded_by=request.user).count()
@@ -312,12 +302,13 @@ def upload_csv(request):
 
                     upload = CSVUpload.objects.create(
                         user=user,
-                        file=csv_file,
+                        file=csv_file if settings.STORE_UPLOADS else '',
                         rows_imported=0,
                     )
+                    source = upload.file.open('rb') if settings.STORE_UPLOADS else csv_file
 
-                    with upload.file.open('rb') as fh:
-                        for chunk in pd.read_csv(fh, chunksize=chunk_size):
+                    with source, pd.read_csv(source, chunksize=chunk_size) as reader:
+                        for chunk in reader:
                             if imported >= max_import_rows:
                                 skipped += len(chunk)
                                 continue
@@ -417,17 +408,26 @@ def upload_csv(request):
                 logger.exception('CSV upload failed')
                 messages.error(request, 'Could not import CSV. Check the file format and try again.')
                 return redirect('upload_csv')
+        else:
+            for error in form.errors.get('file', ['Choose a CSV file to upload.']):
+                messages.error(request, error)
     else:
         form = CSVUploadForm()
 
     return render(
         request,
         'analytics/upload.html',
-        {'form': form, 'existing_count': existing_count},
+        {
+            'form': form,
+            'existing_count': existing_count,
+            'max_upload_bytes': settings.MAX_UPLOAD_BYTES,
+            'max_upload_mb': f'{settings.MAX_UPLOAD_BYTES / 1_000_000:g}',
+        },
     )
 
 
 @login_required
+@gzip_page  # keeps large exports under the host's response size cap
 def export_report(request):
     sales_data, _, _ = build_sales_queryset(request.user, request.GET)
     # Clear model Meta.ordering — exports do not need a full-table sort.
@@ -463,73 +463,58 @@ def export_excel(request):
     sales_data, _, _ = build_sales_queryset(request.user, request.GET)
     sales_data = sales_data.order_by()
 
-    def to_float(value):
-        if value is None:
-            return 0.0
-        return float(value)
-
-    wb = Workbook()
-    ws = wb.active
-    ws.title = "Sales Report"
-
-    headers = ['Date', 'Product', 'Region', 'Revenue', 'Leads', 'Conversions', 'Conversion Rate']
-    ws.append(headers)
-
+    # write_only streams rows to disk instead of keeping every cell in memory.
+    wb = Workbook(write_only=True)
     header_fill = PatternFill(start_color="366092", end_color="366092", fill_type="solid")
     header_font = Font(bold=True, color="FFFFFF")
 
-    for cell in ws[1]:
-        cell.fill = header_fill
-        cell.font = header_font
-        cell.alignment = Alignment(horizontal='center')
+    def header_row(sheet, labels):
+        cells = []
+        for label in labels:
+            cell = WriteOnlyCell(sheet, value=label)
+            cell.fill = header_fill
+            cell.font = header_font
+            cell.alignment = Alignment(horizontal='center')
+            cells.append(cell)
+        return cells
+
+    # Column widths must be set before the first row in write_only mode.
+    ws = wb.create_sheet("Sales Report")
+    for letter, width in zip('ABCDEFG', (12, 32, 24, 16, 12, 14, 17)):
+        ws.column_dimensions[letter].width = width
+    ws.append(header_row(
+        ws, ['Date', 'Product', 'Region', 'Revenue', 'Leads', 'Conversions', 'Conversion Rate']
+    ))
 
     total_revenue = 0.0
-    total_leads = 0.0
-    total_conversions = 0.0
+    total_leads = 0
+    total_conversions = 0
 
     for sale in sales_data.iterator(chunk_size=2000):
         conv_rate = (sale.conversions / sale.leads * 100) if sale.leads > 0 else 0
-        rev = to_float(sale.revenue)
-        total_revenue += rev
+        revenue = float(sale.revenue)
+        total_revenue += revenue
         total_leads += sale.leads
         total_conversions += sale.conversions
         ws.append([
             sale.date.strftime('%Y-%m-%d'),
             _csv_safe(sale.product),
             _csv_safe(sale.region),
-            rev,
+            revenue,
             sale.leads,
             sale.conversions,
             f"{conv_rate:.2f}%",
         ])
 
-    for column in ws.columns:
-        max_length = 0
-        column_letter = column[0].column_letter
-        for cell in column:
-            try:
-                if len(str(cell.value)) > max_length:
-                    max_length = len(str(cell.value))
-            except Exception:
-                pass
-        ws.column_dimensions[column_letter].width = min(max_length + 2, 60)
-
-    ws2 = wb.create_sheet("Summary")
-    ws2['A1'] = "Metric"
-    ws2['B1'] = "Value"
-    ws2['A1'].font = header_font
-    ws2['B1'].font = header_font
-
     conversion_rate = (total_conversions / total_leads * 100) if total_leads > 0 else 0
-
-    ws2['A2'] = "Total Revenue"
-    ws2['B2'] = total_revenue
-    ws2['A3'] = "Total Leads"
-    ws2['B3'] = total_leads
-    ws2['A4'] = "Total Conversions"
-    ws2['B4'] = total_conversions
-    ws2['A5'] = "Conversion Rate"
-    ws2['B5'] = f"{conversion_rate:.2f}%"
+    ws2 = wb.create_sheet("Summary")
+    ws2.column_dimensions['A'].width = 20
+    ws2.column_dimensions['B'].width = 20
+    ws2.append(header_row(ws2, ['Metric', 'Value']))
+    ws2.append(['Total Revenue', total_revenue])
+    ws2.append(['Total Leads', total_leads])
+    ws2.append(['Total Conversions', total_conversions])
+    ws2.append(['Conversion Rate', f"{conversion_rate:.2f}%"])
 
     response = HttpResponse(
         content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
@@ -547,7 +532,7 @@ def export_pdf(request):
     """Download a multi-page PDF report with KPIs, insights, rankings, and charts."""
     from django.utils import timezone
 
-    from .pdf_report import build_report_payload, build_sales_pdf, figure_to_png
+    from .pdf_report import build_report_payload, build_sales_pdf
 
     sales_data, comparison_data, filter_form = build_sales_queryset(request.user, request.GET)
     comparison_active = bool(comparison_data and comparison_data.exists())
@@ -572,17 +557,8 @@ def export_pdf(request):
 
     payload = build_report_payload(sales_data, comparison_data, filter_meta)
 
-    chart_images = {}
-    aggs = payload.get('aggs')
-    if aggs and not aggs.get('empty'):
-        for key, fig in build_plotly_figures_from_aggs(aggs).items():
-            png = figure_to_png(fig)
-            if png:
-                chart_images[key] = png
-
     pdf_bytes = build_sales_pdf(
         payload,
-        chart_images,
         generated_at=timezone.now(),
         username=request.user.username,
     )
