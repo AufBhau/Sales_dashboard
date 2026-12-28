@@ -17,7 +17,8 @@ try:
 except ImportError:
     pass
 
-DEBUG = os.environ.get('DJANGO_DEBUG', 'True').lower() in ('1', 'true', 'yes')
+# Default False so a missing env var in production does not enable debug pages.
+DEBUG = os.environ.get('DJANGO_DEBUG', 'False').lower() in ('1', 'true', 'yes')
 
 SECRET_KEY = os.environ.get('DJANGO_SECRET_KEY')
 if not SECRET_KEY:
@@ -42,7 +43,8 @@ CSRF_TRUSTED_ORIGINS = [
     for origin in os.environ.get('CSRF_TRUSTED_ORIGINS', '').split(',')
     if origin.strip()
 ]
-# Local defaults when developing; Railway HTTPS hosts otherwise
+# Local defaults when developing. Production must set CSRF_TRUSTED_ORIGINS
+# to the exact app origin(s) — no wildcard Railway defaults.
 if not CSRF_TRUSTED_ORIGINS:
     if DEBUG:
         CSRF_TRUSTED_ORIGINS = [
@@ -50,10 +52,9 @@ if not CSRF_TRUSTED_ORIGINS:
             'http://localhost:8000',
         ]
     else:
-        CSRF_TRUSTED_ORIGINS = [
-            'https://*.railway.app',
-            'https://*.up.railway.app',
-        ]
+        raise ImproperlyConfigured(
+            'CSRF_TRUSTED_ORIGINS must be set to your exact HTTPS origin(s) when DEBUG is False'
+        )
 
 INSTALLED_APPS = [
     'django.contrib.admin',
@@ -123,6 +124,14 @@ MEDIA_ROOT = BASE_DIR / 'media'
 
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
+CACHES = {
+    'default': {
+        'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
+        'LOCATION': 'salesdash-cache',
+        'TIMEOUT': 300,
+    }
+}
+
 LOGIN_URL = 'login'
 LOGIN_REDIRECT_URL = 'dashboard'
 LOGOUT_REDIRECT_URL = 'login'
@@ -140,6 +149,11 @@ CSRF_COOKIE_HTTPONLY = False
 CSRF_COOKIE_SAMESITE = 'Lax'
 SESSION_COOKIE_SAMESITE = 'Lax'
 
+# Always harden against clickjacking / MIME sniffing (safe in DEBUG too)
+SECURE_CONTENT_TYPE_NOSNIFF = True
+X_FRAME_OPTIONS = 'DENY'
+SECURE_REFERRER_POLICY = 'same-origin'
+
 # Only trust forwarded HTTPS headers behind a real proxy (Railway)
 if not DEBUG:
     SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
@@ -150,7 +164,5 @@ if not DEBUG:
     CSRF_COOKIE_SECURE = True
     SECURE_HSTS_SECONDS = int(os.environ.get('SECURE_HSTS_SECONDS', '31536000'))
     SECURE_HSTS_INCLUDE_SUBDOMAINS = True
-    SECURE_CONTENT_TYPE_NOSNIFF = True
-    X_FRAME_OPTIONS = 'DENY'
 
 CSRF_FAILURE_VIEW = 'analytics.views.csrf_failure'

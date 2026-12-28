@@ -1,26 +1,87 @@
-# Sales Analytics Dashboard
+# SalesDash
 
-Django app for uploading sales CSVs, filtering metrics, exporting reports, ML forecasts (Prophet), and an optional Mistral AI chat assistant.
+Django sales analytics app: upload CSVs, explore metrics with filters and charts, export reports, run Prophet forecasts, and ask optional Mistral AI questions about your data.
 
-## Quick start (local)
+**Live stack:** Django 5 · Pandas · Plotly · Prophet · ReportLab · Gunicorn · WhiteNoise · Railway-ready
+
+---
+
+## Features
+
+- **CSV upload** — Import sales rows (append or replace); download a sample template
+- **Interactive dashboard** — Revenue, leads, conversions, rankings, sparklines, and Plotly charts with date / product / region filters
+- **ML dashboard** — Prophet revenue forecast, trend analysis, anomaly detection, and product performance
+- **Exports** — Filtered CSV, Excel, and PDF reports
+- **AI chat** (optional) — Ask natural-language questions about your uploaded data via Mistral
+- **Auth** — Sign up, login, per-user data isolation
+- **Dark / light theme** on the marketing and app UI
+
+---
+
+## Tech stack
+
+| Layer | Tools |
+|-------|--------|
+| Backend | Django 5.2, SQLite (local) / Postgres (`DATABASE_URL`) |
+| Data | Pandas, NumPy |
+| Charts | Plotly |
+| Forecasting | Prophet |
+| Reports | openpyxl, ReportLab |
+| AI | Mistral API (optional) |
+| Deploy | Gunicorn, WhiteNoise, Railway (`Procfile` + `railway.json`) |
+
+---
+
+## Quick start
+
+### Prerequisites
+
+- Python 3.11+
+- (Optional) [Mistral API key](https://console.mistral.ai/) for dashboard chat
+
+### Setup (Windows / PowerShell)
 
 ```powershell
-cd sales_dashboard
+git clone https://github.com/AufBhau/Sales_dashboard.git
+cd Sales_dashboard
+
 python -m venv venv
 .\venv\Scripts\Activate.ps1
 pip install -r requirements.txt
+
 copy .env.example .env
-# Edit .env — set DJANGO_SECRET_KEY and MISTRAL_API_KEY (optional for chat)
-.\venv\Scripts\python.exe manage.py migrate
-.\venv\Scripts\python.exe manage.py createsuperuser
-.\venv\Scripts\python.exe manage.py runserver
+# Edit .env — set DJANGO_SECRET_KEY; add MISTRAL_API_KEY if you want AI chat
+
+python manage.py migrate
+python manage.py createsuperuser
+python manage.py runserver
 ```
 
-Open http://127.0.0.1:8000/
+Open [http://127.0.0.1:8000/](http://127.0.0.1:8000/)
 
-### Environment variables
+### Setup (macOS / Linux)
 
-See `.env.example`. Important ones:
+```bash
+git clone https://github.com/AufBhau/Sales_dashboard.git
+cd Sales_dashboard
+
+python3 -m venv venv
+source venv/bin/activate
+pip install -r requirements.txt
+
+cp .env.example .env
+# Edit .env as above
+
+python manage.py migrate
+python manage.py createsuperuser
+python manage.py runserver
+```
+
+---
+
+## Environment variables
+
+Copy `.env.example` → `.env`. Never commit `.env`.
 
 | Variable | Purpose |
 |----------|---------|
@@ -31,36 +92,96 @@ See `.env.example`. Important ones:
 | `MISTRAL_API_KEY` | Enables dashboard AI chat |
 | `DATABASE_URL` | Postgres URL in production (`dj-database-url`); defaults to SQLite |
 
-### CSV format
+---
+
+## CSV format
 
 Required columns:
 
-`date, product, region, revenue, leads, conversions`
+```text
+date, product, region, revenue, leads, conversions
+```
 
-Download a template from **Upload → sample CSV template** (or `/sample-csv/` when logged in).
+| Column | Type | Notes |
+|--------|------|--------|
+| `date` | date | e.g. `2025-01-15` |
+| `product` | string | Product name |
+| `region` | string | Region / market |
+| `revenue` | number | Sales amount |
+| `leads` | integer | Lead count |
+| `conversions` | integer | Conversion count |
 
-## Main URLs
+Sample generators in the repo:
 
-- `/` — marketing home  
-- `/signup/`, `/login/` — auth  
-- `/dashboard/` — metrics & charts  
-- `/ml_dashboard/` — Prophet forecast / trends / anomalies  
-- `/upload/` — CSV import (append or replace)  
-- `/export/`, `/export-excel/` — filtered exports  
+- `generate_small_dataset.py`
+- `generate_sales_data.py`
+- `generate_realistic_sales_data.py`
 
-## Railway deploy
+Or download a template from **Upload → sample CSV template** (or `/sample-csv/` when logged in).
+
+**Forecasting tip:** Prophet needs at least **10 distinct dates** of history.
+
+---
+
+## Main routes
+
+| Path | Description |
+|------|-------------|
+| `/` | Marketing home |
+| `/signup/`, `/login/`, `/logout/` | Auth |
+| `/dashboard/` | Metrics & charts |
+| `/ml_dashboard/` | Forecast, trends, anomalies |
+| `/upload/` | CSV import |
+| `/export/`, `/export-excel/`, `/export-pdf/` | Filtered exports |
+| `/delete/` | Clear your sales data |
+| `/chat/` | AI chat API endpoint |
+
+---
+
+## Project structure
+
+```text
+sales_dashboard/
+├── analytics/           # App: models, views, ML, AI, PDF, forms
+├── config/              # Django settings, URLs, WSGI/ASGI
+├── templates/analytics/ # HTML templates
+├── static/              # Static assets
+├── media/               # Uploaded files (gitignored)
+├── manage.py
+├── requirements.txt
+├── Procfile             # Gunicorn process
+├── railway.json         # Railway deploy config
+└── .env.example
+```
+
+---
+
+## Deploy on Railway
 
 `railway.json` runs migrate, collectstatic, then Gunicorn.
 
-Set at least:
+1. Connect the GitHub repo to Railway
+2. Add a Postgres plugin (sets `DATABASE_URL`)
+3. Set environment variables:
 
-- `DJANGO_DEBUG=False`
-- `DJANGO_SECRET_KEY` (long random string)
-- `MISTRAL_API_KEY` (if using chat)
-- `CSRF_TRUSTED_ORIGINS=https://YOUR_APP.up.railway.app`
-- `DATABASE_URL` (Railway Postgres)
+| Variable | Example |
+|----------|---------|
+| `DJANGO_DEBUG` | `False` |
+| `DJANGO_SECRET_KEY` | Long random string |
+| `CSRF_TRUSTED_ORIGINS` | `https://YOUR_APP.up.railway.app` |
+| `MISTRAL_API_KEY` | (optional) for chat |
+| `DATABASE_URL` | From Railway Postgres |
 
-## Notes
+---
 
-- If login shows CSRF 403 in Brave, disable Shields for `127.0.0.1` and clear site cookies, then hard-refresh.
-- Prophet needs enough **distinct dates** (10+) for forecasting.
+## Troubleshooting
+
+- **CSRF 403 on login (especially Brave):** Disable Shields for `127.0.0.1`, clear site cookies for `127.0.0.1` / `localhost`, hard-refresh, then try again (or use Chrome/Edge Incognito).
+- **Forecast empty / error:** Upload more daily history (≥ 10 distinct dates). Confirm `prophet` installed from `requirements.txt`.
+- **AI chat disabled:** Set a valid `MISTRAL_API_KEY` in `.env` and restart the server.
+
+---
+
+## License
+
+Private / personal project unless otherwise stated. Add a license file if you open-source it.

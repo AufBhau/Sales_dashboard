@@ -1,5 +1,11 @@
 from django import forms
+from django.core.cache import cache
+
 from .models import CSVUpload, SalesData
+
+
+def invalidate_filter_choices(user_id):
+    cache.delete(f'filter_choices:{user_id}')
 
 
 class CSVUploadForm(forms.ModelForm):
@@ -48,17 +54,22 @@ class FilterForm(forms.Form):
         if user is None:
             return
 
-        products = (
-            SalesData.objects.filter(uploaded_by=user)
-            .values_list('product', flat=True)
-            .distinct()
-            .order_by('product')
+        cache_key = f'filter_choices:{user.id}'
+        cached = cache.get(cache_key)
+        if cached is None:
+            base = SalesData.objects.filter(uploaded_by=user).order_by()
+            products = list(
+                base.values_list('product', flat=True).distinct().order_by('product')
+            )
+            regions = list(
+                base.values_list('region', flat=True).distinct().order_by('region')
+            )
+            cached = {'products': products, 'regions': regions}
+            cache.set(cache_key, cached, 600)
+
+        self.fields['product'].choices = (
+            [('', 'All Products')] + [(p, p) for p in cached['products']]
         )
-        regions = (
-            SalesData.objects.filter(uploaded_by=user)
-            .values_list('region', flat=True)
-            .distinct()
-            .order_by('region')
+        self.fields['region'].choices = (
+            [('', 'All Regions')] + [(r, r) for r in cached['regions']]
         )
-        self.fields['product'].choices = [('', 'All Products')] + [(p, p) for p in products]
-        self.fields['region'].choices = [('', 'All Regions')] + [(r, r) for r in regions]

@@ -1,10 +1,30 @@
-from prophet import Prophet
+try:
+    from prophet import Prophet
+except ImportError:
+    Prophet = None
+
 import pandas as pd
 from datetime import timedelta
 import logging
 from django.db.models import Sum
 
 logger = logging.getLogger(__name__)
+
+
+def _daily_revenue_frame(sales_queryset):
+    """Aggregate revenue by date in SQL instead of loading every row."""
+    rows = list(
+        sales_queryset.order_by()
+        .values('date')
+        .annotate(revenue=Sum('revenue'))
+        .order_by('date')
+    )
+    if not rows:
+        return pd.DataFrame(columns=['date', 'revenue'])
+    df = pd.DataFrame(rows)
+    df['date'] = pd.to_datetime(df['date'])
+    df['revenue'] = pd.to_numeric(df['revenue'], errors='coerce').fillna(0)
+    return df
 
 
 def forecast_revenue(sales_queryset, periods=30):
@@ -16,18 +36,20 @@ def forecast_revenue(sales_queryset, periods=30):
         'upper_bound': [],
     }
 
-    df = pd.DataFrame(list(sales_queryset.values('date', 'revenue')))
-    if df.empty:
-        return empty
+    if Prophet is None:
+        return {
+            'error': 'Forecasting is not installed on this server.',
+            'dates': [],
+            'predictions': [],
+            'lower_bound': [],
+            'upper_bound': [],
+        }
 
-    df_grouped = df.groupby('date')['revenue'].sum().reset_index()
-    if len(df_grouped) < 10:
+    df_grouped = _daily_revenue_frame(sales_queryset)
+    if df_grouped.empty or len(df_grouped) < 10:
         return empty
 
     df_prophet = df_grouped.rename(columns={'date': 'ds', 'revenue': 'y'})
-    df_prophet['ds'] = pd.to_datetime(df_prophet['ds'])
-    df_prophet['y'] = pd.to_numeric(df_prophet['y'], errors='coerce').fillna(0)
-
     span_days = (df_prophet['ds'].max() - df_prophet['ds'].min()).days
     yearly = span_days >= 365
 
@@ -62,65 +84,61 @@ def forecast_revenue(sales_queryset, periods=30):
 
 
 def analyze_trends(sales_queryset):
-    df = pd.DataFrame(list(sales_queryset.values('date', 'revenue', 'product')))
+    empty = {
+        'error': 'No data available',
+        'growth_rate': 0,
+        'recent_revenue': 0,
+        'previous_revenue': 0,
+        'is_growing': False,
+        'trending_products': {},
+    }
 
-    if df.empty:
-        return {
-            'error': 'No data available',
-            'growth_rate': 0,
-            'recent_revenue': 0,
-            'previous_revenue': 0,
-            'is_growing': False,
-            'trending_products': {},
-        }
+    qs = sales_queryset.order_by()
+    max_date = qs.order_by('-date').values_list('date', flat=True).first()
+    if not max_date:
+        return empty
 
-    df['date'] = pd.to_datetime(df['date']).dt.date
-    df['revenue'] = pd.to_numeric(df['revenue'], errors='coerce').fillna(0)
+    recent_start = max_date - timedelta(days=30)
+    previous_start = max_date - timedelta(days=60)
+    previous_end = max_date - timedelta(days=30)
 
-    current = df['date'].max()
-    recent_start = current - timedelta(days=30)
-    previous_start = current - timedelta(days=60)
-    previous_end = current - timedelta(days=30)
-
-    recent_data = df[df['date'] >= recent_start]
-    previous_data = df[(df['date'] >= previous_start) & (df['date'] < previous_end)]
-
-    recent_revenue = float(recent_data['revenue'].sum())
-    previous_revenue = float(previous_data['revenue'].sum())
+    recent_revenue = float(
+        qs.filter(date__gte=recent_start).aggregate(t=Sum('revenue'))['t'] or 0
+    )
+    previous_revenue = float(
+        qs.filter(date__gte=previous_start, date__lt=previous_end)
+        .aggregate(t=Sum('revenue'))['t'] or 0
+    )
 
     if previous_revenue > 0:
         growth_rate = ((recent_revenue - previous_revenue) / previous_revenue) * 100
     else:
         growth_rate = 0
 
-    trending = (
-        recent_data.groupby('product')['revenue']
-        .sum()
-        .sort_values(ascending=False)
-        .head(3)
+    trending_rows = list(
+        qs.filter(date__gte=recent_start)
+        .values('product')
+        .annotate(revenue=Sum('revenue'))
+        .order_by('-revenue')[:3]
     )
+    trending_products = {row['product']: float(row['revenue'] or 0) for row in trending_rows}
 
     return {
         'growth_rate': round(growth_rate, 2),
         'recent_revenue': round(recent_revenue, 2),
         'previous_revenue': round(previous_revenue, 2),
         'is_growing': growth_rate > 0,
-        'trending_products': trending.to_dict(),
+        'trending_products': trending_products,
         'error': None,
     }
 
 
 def detect_anomalies(sales_queryset, threshold=2.5):
-    df = pd.DataFrame(list(sales_queryset.values('date', 'revenue')))
-
+    df = _daily_revenue_frame(sales_queryset)
     if df.empty or len(df) < 7:
         return []
 
-    df['date'] = pd.to_datetime(df['date']).dt.date
-    df['revenue'] = pd.to_numeric(df['revenue'], errors='coerce').fillna(0)
-
-    daily_revenue = df.groupby('date')['revenue'].sum().astype(float)
-
+    daily_revenue = df.set_index('date')['revenue'].astype(float)
     mean_revenue = float(daily_revenue.mean())
     std_revenue = float(daily_revenue.std())
 
@@ -145,45 +163,43 @@ def detect_anomalies(sales_queryset, threshold=2.5):
 
 
 def get_product_performance(sales_queryset):
-    df = pd.DataFrame(list(
-        sales_queryset.values('product', 'revenue', 'leads', 'conversions')
-    ))
-
-    if df.empty:
+    rows = list(
+        sales_queryset.order_by()
+        .values('product')
+        .annotate(
+            revenue=Sum('revenue'),
+            leads=Sum('leads'),
+            conversions=Sum('conversions'),
+        )
+    )
+    if not rows:
         return {}
 
-    df['revenue'] = pd.to_numeric(df['revenue'], errors='coerce').fillna(0)
-    df['leads'] = pd.to_numeric(df['leads'], errors='coerce').fillna(0)
-    df['conversions'] = pd.to_numeric(df['conversions'], errors='coerce').fillna(0)
-
-    product_stats = df.groupby('product').agg({
-        'revenue': 'sum',
-        'leads': 'sum',
-        'conversions': 'sum',
-    })
+    product_stats = pd.DataFrame(rows).set_index('product')
+    product_stats['revenue'] = pd.to_numeric(product_stats['revenue'], errors='coerce').fillna(0)
+    product_stats['leads'] = pd.to_numeric(product_stats['leads'], errors='coerce').fillna(0)
+    product_stats['conversions'] = pd.to_numeric(
+        product_stats['conversions'], errors='coerce'
+    ).fillna(0)
 
     product_stats['conversion_rate'] = product_stats.apply(
         lambda row: round((row['conversions'] / row['leads'] * 100), 2)
         if row['leads'] > 0 else 0.0,
         axis=1,
     )
-
     product_stats['avg_deal_size'] = product_stats.apply(
         lambda row: round((row['revenue'] / row['conversions']), 2)
         if row['conversions'] > 0 else 0.0,
         axis=1,
     )
 
-    product_stats['revenue'] = product_stats['revenue'].astype(float)
-    product_stats['conversion_rate'] = product_stats['conversion_rate'].astype(float)
-
-    max_revenue = product_stats['revenue'].max()
-    max_conv_rate = product_stats['conversion_rate'].max()
+    max_revenue = float(product_stats['revenue'].max())
+    max_conv_rate = float(product_stats['conversion_rate'].max())
 
     if max_revenue > 0 and max_conv_rate > 0:
         product_stats['performance_score'] = (
-            (product_stats['revenue'] / max_revenue * 50) +
-            (product_stats['conversion_rate'] / max_conv_rate * 50)
+            (product_stats['revenue'] / max_revenue * 50)
+            + (product_stats['conversion_rate'] / max_conv_rate * 50)
         ).round(0).astype(float)
     elif max_revenue > 0:
         product_stats['performance_score'] = (
