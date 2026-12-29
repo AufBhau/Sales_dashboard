@@ -480,12 +480,13 @@
                             <i class="fas fa-tachometer-alt"></i> Explore Dashboard
                         </a>
                         {% else %}
-                        <a href="{% url 'signup' %}" class="btn btn-primary-custom">
-                            <i class="fas fa-rocket"></i> Explore Dashboard
+                        <a href="{% url 'demo' %}" class="btn btn-primary-custom" rel="nofollow">
+                            <i class="fas fa-play"></i> Try the live demo
                         </a>
-                        <a href="{% url 'login' %}" class="btn btn-outline-custom">
-                            <i class="fas fa-sign-in-alt"></i> Log in
+                        <a href="{% url 'signup' %}" class="btn btn-outline-custom">
+                            <i class="fas fa-user-plus"></i> Create account
                         </a>
+                        <p class="mt-3 mb-0 small" style="opacity:.75;">No signup needed. Opens a dashboard with sample data.</p>
                         {% endif %}
                     </div>
                 </div>
@@ -682,8 +683,8 @@
                 <i class="fas fa-tachometer-alt"></i> Open Dashboard
             </a>
             {% else %}
-            <a href="{% url 'signup' %}" class="btn btn-white">
-                <i class="fas fa-rocket"></i> Create free account
+            <a href="{% url 'demo' %}" class="btn btn-white" rel="nofollow">
+                <i class="fas fa-play"></i> Try the live demo
             </a>
             {% endif %}
         </div>

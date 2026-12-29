@@ -1,6 +1,7 @@
 import gzip
 import json
 import pathlib
+import tempfile
 from datetime import date, timedelta
 from decimal import Decimal
 from io import BytesIO
@@ -15,8 +16,10 @@ from django.test import Client, RequestFactory, SimpleTestCase, TestCase, overri
 from django.urls import reverse
 
 from .ai_utils import ask_ai
+from .demo import DEMO_USERNAME, keep_demo_recent, seed_demo_data
 from .ml_utils import analyze_trends, detect_anomalies, forecast_revenue
 from .models import CSVUpload, SalesData
+from .query_utils import today
 
 
 class DashboardXssTests(TestCase):
@@ -505,3 +508,84 @@ class DataIsolationTests(TestCase):
                     response, f"{reverse('login')}?next={reverse(page)}",
                     fetch_redirect_response=False,
                 )
+
+
+class DemoAccountTests(TestCase):
+    CSV = (
+        'date,product,region,revenue,leads,conversions\n'
+        '2024-01-01,DemoWidget,North,100.00,10,2\n'
+        '2024-01-15,DemoWidget,South,200.00,10,3\n'
+    )
+
+    def setUp(self):
+        cache.clear()
+        with tempfile.TemporaryDirectory() as folder:
+            self.path = pathlib.Path(folder) / 'demo.csv'
+            self.path.write_text(self.CSV, encoding='utf-8')
+            self.assertEqual(seed_demo_data(self.path), 2)
+            self.assertEqual(seed_demo_data(self.path), 0)  # safe on every deploy
+        self.demo = User.objects.get(username=DEMO_USERNAME)
+        self.rows = SalesData.objects.filter(uploaded_by=self.demo)
+
+    def test_one_click_entry_shows_data(self):
+        response = self.client.get(reverse('demo'), follow=True)
+        self.assertRedirects(response, reverse('dashboard'))
+        self.assertContains(response, 'DemoWidget')
+        self.assertContains(response, 'Live demo')
+
+    def test_demo_account_has_no_password_or_admin_access(self):
+        self.assertFalse(self.demo.has_usable_password())
+        self.assertFalse(self.demo.is_staff or self.demo.is_superuser)
+
+    def test_demo_cannot_upload_or_delete(self):
+        self.client.get(reverse('demo'))
+        for data in ({'delete_type': 'all'}, {'delete_type': 'filtered', 'region': 'North'}):
+            response = self.client.post(reverse('delete_data'), data, follow=True)
+            self.assertContains(response, 'read-only')
+        upload = SimpleUploadedFile('x.csv', self.CSV.encode(), 'text/csv')
+        self.client.post(reverse('upload_csv'), {'file': upload, 'import_mode': 'replace'})
+        self.assertEqual(self.rows.count(), 2)
+        self.assertEqual(CSVUpload.objects.count(), 0)
+
+    def test_demo_does_not_replace_a_real_login(self):
+        owner = User.objects.create_user('owner', password='test-pass-12345')
+        self.client.force_login(owner)
+        self.client.get(reverse('demo'))
+        self.assertEqual(int(self.client.session['_auth_user_id']), owner.pk)
+
+    def test_demo_visitor_can_open_signup_and_login(self):
+        self.client.get(reverse('demo'))
+        for page in ('signup', 'login'):
+            self.assertEqual(self.client.get(reverse(page)).status_code, 200)
+
+    def test_dates_stay_recent_and_keep_their_weekday(self):
+        self.rows.filter(region='South').update(date=today() - timedelta(days=16))
+        self.rows.filter(region='North').update(date=today() - timedelta(days=30))
+        keep_demo_recent(self.demo)
+        keep_demo_recent(self.demo)  # second call must not shift again
+        self.assertEqual(self.rows.get(region='South').date, today() - timedelta(days=2))
+        self.assertEqual(self.rows.get(region='North').date, today() - timedelta(days=16))
+
+    def test_missing_demo_data_falls_back_to_signup(self):
+        self.rows.delete()
+        self.assertRedirects(self.client.get(reverse('demo')), reverse('signup'))
+
+    def test_seed_never_takes_over_a_real_account(self):
+        self.demo.set_password('test-pass-12345')
+        self.demo.save()
+        self.rows.delete()
+        with self.assertRaises(ValueError):
+            seed_demo_data(self.path)
+
+    def test_demo_chat_limit_is_per_visitor(self):
+        self.client.get(reverse('demo'))
+        with patch('analytics.ai_utils.ask_ai', return_value='ok'), \
+                override_settings(CLIENT_IP_HEADER='HTTP_X_REAL_IP'):
+            def ask(ip):
+                return self.client.post(
+                    reverse('chat_query'), data=json.dumps({'question': 'Hi'}),
+                    content_type='application/json', headers={'x-real-ip': ip},
+                ).status_code
+            self.assertEqual({ask('1.1.1.1') for _ in range(10)}, {200})
+            self.assertEqual(ask('1.1.1.1'), 429)
+            self.assertEqual(ask('2.2.2.2'), 200)

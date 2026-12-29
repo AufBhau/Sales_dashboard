@@ -2,13 +2,13 @@
 
 Upload your sales CSVs and get an interactive dashboard, a 30-day revenue forecast, downloadable reports, and an AI assistant that answers questions about your numbers.
 
-**[Live demo](https://sales-dashboard-opal-eta.vercel.app/)** · Python · Django 5.2 · PostgreSQL · Prophet · Plotly · Vercel
+**[Open the live demo](https://sales-dashboard-opal-eta.vercel.app/demo/)** (no signup) · Python · Django 5.2 · PostgreSQL · Prophet · Plotly · Vercel
 
 ![SalesDash overview: KPIs, insights and charts](docs/dashboard.png)
 
 ![30-day revenue forecast with a 95% confidence band](docs/forecast.png)
 
-**Try it:** sign up on the live demo, download [`sales_data_full_year.csv`](sales_data_full_year.csv) (18,275 synthetic rows), and upload it from **Data → Upload**.
+**Try it:** the [demo](https://sales-dashboard-opal-eta.vercel.app/demo/) opens a read-only dashboard with 78,784 rows of synthetic sales. To test importing, create an account and upload [`sales_data_full_year.csv`](sales_data_full_year.csv) from **Data → Upload CSV**.
 
 ---
 
@@ -19,6 +19,7 @@ Upload your sales CSVs and get an interactive dashboard, a 30-day revenue foreca
 - **Forecasting** with Prophet, plus growth trends, anomaly detection (z-score) and product performance scores.
 - **Reports** in CSV, Excel and PDF that respect the active filters.
 - **AI chat** that answers questions from a summary of your data (Groq, or Mistral).
+- **One-click demo** in a shared, read-only account.
 - **Accounts** with each user's data kept separate, and light and dark themes.
 
 ---
@@ -200,7 +201,7 @@ Needs `DJANGO_DEBUG=True` in your local `.env`. The suite covers uploads, export
 | `DJANGO_SECRET_KEY` | Long random string |
 | `GROQ_API_KEY` | Optional, enables AI chat |
 
-Each deploy runs migrations and creates the cache table (see `buildCommand` in `vercel.json`).
+Each deploy runs migrations, creates the cache table and loads the demo account if it is missing (see `buildCommand` in `vercel.json`).
 
 Differences on Vercel: uploads are limited to 4.3 MB, original CSV files are not kept (only the imported rows), and rate limits are stored in Postgres so all instances share them.
 

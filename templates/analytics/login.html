@@ -411,6 +411,11 @@
             </button>
         </form>
 
+        {% if not is_demo %}
+        <div class="signup-link">
+            Just looking? <a href="{% url 'demo' %}" rel="nofollow">Open the live demo</a>, no login needed
+        </div>
+        {% endif %}
         <div class="signup-link">
             Don't have an account? <a href="{% url 'signup' %}">Sign up for free</a>
         </div>

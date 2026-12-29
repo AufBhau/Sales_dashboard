@@ -15,6 +15,7 @@ from django.views.decorators.csrf import ensure_csrf_cookie
 from django.views.decorators.gzip import gzip_page
 from django.middleware.csrf import get_token
 from .models import SalesData, CSVUpload
+from .demo import demo_read_only, get_demo_user, is_demo, keep_demo_recent
 from .forms import CSVUploadForm, FilterForm, invalidate_filter_choices
 from .query_utils import build_sales_queryset, has_active_filters, today
 from .dashboard_data import (
@@ -102,10 +103,37 @@ def home(request):
 
 
 @never_cache
+def demo_view(request):
+    """One-click entry to the shared read-only demo, safe to link from a CV."""
+    if request.user.is_authenticated:
+        return redirect('dashboard')
+
+    if not _rate_limit(f'demo:{_client_ip(request)}', limit=30, window_seconds=300):
+        messages.error(request, 'Too many demo visits just now. Please try again in a few minutes.')
+        return redirect('login')
+
+    user = get_demo_user()
+    if user is None:
+        messages.error(request, 'The demo is not available right now. You can create a free account instead.')
+        return redirect('signup')
+
+    try:
+        keep_demo_recent(user)
+    except Exception:
+        # Slightly old sample dates are better than a broken demo link.
+        logger.exception('Could not refresh demo dates')
+
+    login(request, user)
+    request.session.set_expiry(2 * 60 * 60)
+    return redirect('dashboard')
+
+
+@never_cache
 @ensure_csrf_cookie
 def login_view(request):
     get_token(request)  # ensure csrftoken cookie is set for this response
-    if request.user.is_authenticated:
+    # Demo visitors may still sign in or create their own account.
+    if request.user.is_authenticated and not is_demo(request.user):
         return redirect('dashboard')
     if request.method == 'POST':
         ip = _client_ip(request)
@@ -127,7 +155,8 @@ def login_view(request):
 @ensure_csrf_cookie
 def signup_view(request):
     get_token(request)
-    if request.user.is_authenticated:
+    # Demo visitors may still sign in or create their own account.
+    if request.user.is_authenticated and not is_demo(request.user):
         return redirect('dashboard')
     if request.method == 'POST':
         ip = _client_ip(request)
@@ -262,6 +291,7 @@ def dashboard(request):
 
 
 @login_required
+@demo_read_only
 def upload_csv(request):
     existing_count = SalesData.objects.filter(uploaded_by=request.user).count()
 
@@ -579,6 +609,7 @@ def _cleanup_user_uploads(user):
 
 
 @login_required
+@demo_read_only
 def delete_data(request):
     if request.method == 'POST':
         delete_type = request.POST.get('delete_type')
@@ -684,7 +715,12 @@ def chat_query(request):
     if request.method != 'POST':
         return JsonResponse({'error': 'POST required'}, status=405)
 
-    if not _rate_limit(f'chat:{request.user.id}', limit=30, window_seconds=3600):
+    # Demo visitors share one account, so limit each visitor instead.
+    if is_demo(request.user):
+        allowed = _rate_limit(f'chat:demo:{_client_ip(request)}', limit=10, window_seconds=3600)
+    else:
+        allowed = _rate_limit(f'chat:{request.user.id}', limit=30, window_seconds=3600)
+    if not allowed:
         return JsonResponse(
             {'error': 'Chat rate limit exceeded. Try again later.'},
             status=429,
