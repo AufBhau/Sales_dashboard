@@ -1,5 +1,6 @@
 import json
 import logging
+import re
 import urllib.request
 import urllib.error
 from django.db.models import Sum, Min, Max
@@ -79,6 +80,7 @@ def ask_ai(user_question, sales_queryset):
                 "content": f"""You are a helpful sales analytics assistant.
 You have access to the following sales data. Answer questions clearly and concisely.
 Keep answers short (2-4 sentences) and business-focused.
+Reply in plain text without Markdown.
 
 {data_context}"""
             },
@@ -105,6 +107,8 @@ Keep answers short (2-4 sentences) and business-focused.
         with urllib.request.urlopen(req, timeout=30) as response:
             result = json.loads(response.read().decode())
             answer = result['choices'][0]['message'].get('content')
+            # Models sometimes use **bold** anyway; the chat shows plain text.
+            answer = re.sub(r'\*\*(.+?)\*\*', r'\1', answer or '', flags=re.DOTALL)
             return answer or "I couldn't come up with an answer. Try rephrasing the question."
     except urllib.error.HTTPError as e:
         logger.error(

@@ -457,6 +457,11 @@ class AiProviderTests(TestCase):
         self.assertEqual(request.full_url, AI_TEST_CONFIG['url'])
         self.assertEqual((body['model'], body['reasoning_effort']), ('m', 'low'))
 
+    def test_markdown_bold_is_removed(self):
+        reply = {'choices': [{'message': {'content': 'It is **24.2%**.'}}]}
+        answer, _ = self._ask(return_value=BytesIO(json.dumps(reply).encode()))
+        self.assertEqual(answer, 'It is 24.2%.')
+
     def test_usage_limit_is_explained(self):
         error = HTTPError('https://ai.invalid', 429, 'limit', {}, BytesIO(b'{}'))
         with self.assertLogs('analytics.ai_utils', 'ERROR'):
@@ -501,7 +506,7 @@ class DataIsolationTests(TestCase):
     def test_private_pages_require_login(self):
         self.client.logout()
         for page in ('dashboard', 'ml_dashboard', 'upload_csv', 'export_report',
-                     'export_excel', 'export_pdf', 'delete_data', 'chat_query'):
+                     'export_excel', 'export_pdf', 'delete_data'):
             with self.subTest(page=page):
                 response = self.client.get(reverse(page))
                 self.assertRedirects(
@@ -589,3 +594,27 @@ class DemoAccountTests(TestCase):
             self.assertEqual({ask('1.1.1.1') for _ in range(10)}, {200})
             self.assertEqual(ask('1.1.1.1'), 429)
             self.assertEqual(ask('2.2.2.2'), 200)
+
+
+class ChatSessionTests(TestCase):
+    """The chat must get JSON it can show, even when the login has expired."""
+
+    def _ask(self, client, **headers):
+        return client.post(
+            reverse('chat_query'), data=json.dumps({'question': 'Hi'}),
+            content_type='application/json', headers=headers,
+        )
+
+    def test_expired_session(self):
+        with patch('analytics.ai_utils.ask_ai') as ask:
+            for client, status in ((Client(), 401), (Client(enforce_csrf_checks=True), 403)):
+                response = self._ask(client)
+                self.assertEqual(response.status_code, status)
+                self.assertTrue(response.json()['session_ended'])
+            ask.assert_not_called()
+
+    def test_stale_csrf_token(self):
+        client = Client(enforce_csrf_checks=True)
+        client.force_login(User.objects.create_user('stale', password='test-pass-12345'))
+        response = self._ask(client, **{'x-csrftoken': 'x' * 64})
+        self.assertTrue(response.json()['session_ended'])

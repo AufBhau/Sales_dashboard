@@ -60,9 +60,19 @@ def _csv_safe(value):
     return text
 
 
+def _session_ended(status=401):
+    """JSON reply the chat can read, instead of a login or error page."""
+    return JsonResponse(
+        {'error': 'Your session has ended.', 'session_ended': True}, status=status
+    )
+
+
 def csrf_failure(request, reason=""):
     """Shown instead of the default CSRF 403 — usually stale/blocked browser cookies."""
     import html
+
+    if request.content_type == 'application/json':
+        return _session_ended(status=403)
 
     if settings.DEBUG:
         safe_reason = html.escape(str(reason))
@@ -124,7 +134,7 @@ def demo_view(request):
         logger.exception('Could not refresh demo dates')
 
     login(request, user)
-    request.session.set_expiry(2 * 60 * 60)
+    request.session.set_expiry(7 * 24 * 60 * 60)  # visitors often leave the tab open
     return redirect('dashboard')
 
 
@@ -710,8 +720,9 @@ def sample_csv(request):
     return response
 
 
-@login_required
 def chat_query(request):
+    if not request.user.is_authenticated:
+        return _session_ended()
     if request.method != 'POST':
         return JsonResponse({'error': 'POST required'}, status=405)
 
